@@ -27,7 +27,7 @@ jobs:
           node-version: '22'
 
       - name: Installa dipendenze
-        run: npm install
+        run: npm install --legacy-peer-deps
 
       - name: Compila app Vite
         run: npm run build

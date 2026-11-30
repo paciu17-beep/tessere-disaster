@@ -31,7 +31,7 @@ export async function generaSocioPDF(
   const clubLines = [
     'TIPOLOGIA TESSERAMENTO: 365 giorni',
     `COSTO TESSERA ANNO ${anno}: ${costo} EUR`,
-    'TELEFONO/CELLULARE: 339 852 2749',
+    'WHATSAPP: 339 852 2749',
     'E-MAIL: disastercircolo@gmail.com',
     'CODICE FISCALE: 91046610191',
     'INDIRIZZO: Via IV Novembre - 26013 - Crema (CR)',
@@ -183,7 +183,7 @@ export async function generaRicevutaPDF(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.text(
-    'Via IV Novembre - 26013 Crema (CR) | CF: 91046610191 | Tel: 339 852 2749',
+    'Via IV Novembre - 26013 Crema (CR) | CF: 91046610191 | WhatsApp: 339 852 2749',
     105,
     y,
     { align: 'center' }

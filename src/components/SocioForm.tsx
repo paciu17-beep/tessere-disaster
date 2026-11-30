@@ -411,7 +411,7 @@ export function SocioForm({
               <span className="font-mono text-zinc-100 tabular-nums">91046610191</span>
             </div>
             <div className="flex items-center justify-between gap-4">
-              <span className="text-zinc-400">Telefono</span>
+              <span className="text-zinc-400">WhatsApp</span>
               <span className="font-mono text-zinc-100 tabular-nums">339 852 2749</span>
             </div>
             <div className="flex items-center justify-between gap-4">

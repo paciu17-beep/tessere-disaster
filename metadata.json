@@ -1,0 +1,6 @@
+{
+  "name": "APS DIS_ASTER — Tesseramento ACSI",
+  "description": "Sistema ufficiale di tesseramento soci ACSI, generazione moduli PDF e gestione anagrafica per APS DIS_ASTER (Crema).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,191 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened global primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() &&
+        (request.auth.token.email == 'paciu17@gmail.com' ||
+         request.auth.token.email == 'disastercircolo@gmail.com');
+    }
+
+    function isValidConsenso(val) {
+      return val is string && (val == 'Presto il consenso' || val == 'Non presto');
+    }
+
+    function isValidImmagine(val) {
+      return val is string && (val == 'Autorizzo' || val == 'Non autorizzo');
+    }
+
+    function isValidEmail(val) {
+      return val is string && val.size() <= 160 &&
+        (val == '' || val.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$'));
+    }
+
+    function isValidSocio(data) {
+      return data is map &&
+        data.cognome is string && data.cognome.size() >= 1 && data.cognome.size() <= 80 &&
+        data.nome is string && data.nome.size() >= 1 && data.nome.size() <= 80 &&
+        data.cf is string && data.cf.size() == 16 &&
+        data.cf.matches('^[A-Z]{6}[0-9LMNPQRSTUV]{2}[ABCDEHLMPRST][0-9LMNPQRSTUV]{2}[A-Z][0-9LMNPQRSTUV]{3}[A-Z]$') &&
+        isValidEmail(data.email) &&
+        data.telefono is string && data.telefono.size() >= 6 && data.telefono.size() <= 25 &&
+        data.telefono.matches('^[+0-9\\s()-]{6,25}$') &&
+        isValidConsenso(data.consenso24) &&
+        isValidConsenso(data.consenso25) &&
+        isValidImmagine(data.autorizzazioneImmagine) &&
+        data.accettoStatuto is bool && data.accettoStatuto == true &&
+        data.accettoPrivacy is bool && data.accettoPrivacy == true &&
+        data.data_registrazione is string && data.data_registrazione.size() >= 8 && data.data_registrazione.size() <= 20 &&
+        data.submittedByUid is string && data.submittedByUid.size() >= 1 && data.submittedByUid.size() <= 128 &&
+        (!('quotaPagata' in data) || data.quotaPagata is bool) &&
+        (!('importoPagato' in data) || ((data.importoPagato is int || data.importoPagato is float) && data.importoPagato >= 0 && data.importoPagato <= 10000)) &&
+        (!('dataPagamento' in data) || (data.dataPagamento is string && data.dataPagamento.size() <= 20)) &&
+        (!('numeroRicevuta' in data) || (data.numeroRicevuta is string && data.numeroRicevuta.size() <= 40)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function hasExactSocioKeys(data) {
+      return data.keys().hasAll([
+        'cognome',
+        'nome',
+        'cf',
+        'email',
+        'telefono',
+        'consenso24',
+        'consenso25',
+        'autorizzazioneImmagine',
+        'accettoStatuto',
+        'accettoPrivacy',
+        'data_registrazione',
+        'submittedByUid',
+        'createdAt',
+        'updatedAt'
+      ]) && data.keys().hasOnly([
+        'cognome',
+        'nome',
+        'cf',
+        'email',
+        'telefono',
+        'consenso24',
+        'consenso25',
+        'autorizzazioneImmagine',
+        'accettoStatuto',
+        'accettoPrivacy',
+        'data_registrazione',
+        'submittedByUid',
+        'createdAt',
+        'updatedAt'
+      ]);
+    }
+
+    function isValidAssociationSettings(data) {
+      return data is map &&
+        data.keys().hasAll(['annoTesseramento', 'costoTessera', 'updatedAt']) &&
+        data.keys().hasOnly(['annoTesseramento', 'costoTessera', 'updatedAt']) &&
+        data.annoTesseramento is int &&
+        data.annoTesseramento >= 2020 &&
+        data.annoTesseramento <= 2100 &&
+        (data.costoTessera is int || data.costoTessera is float) &&
+        data.costoTessera >= 0 &&
+        data.costoTessera <= 10000 &&
+        data.updatedAt is timestamp;
+    }
+
+    match /settings/{settingId} {
+      // Non-PII association fee info readable directly by visitors and members
+      allow get: if isValidId(settingId) && settingId == 'association';
+      allow list: if false;
+
+      allow create: if isAdmin() &&
+        isValidId(settingId) &&
+        settingId == 'association' &&
+        isValidAssociationSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isAdmin() &&
+        isValidId(settingId) &&
+        settingId == 'association' &&
+        isValidAssociationSettings(incoming()) &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'annoTesseramento',
+          'costoTessera',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    match /soci/{socioId} {
+      // PII Isolation: Only admins or the submitting user can read individual documents
+      allow get: if isValidId(socioId) &&
+        (isAdmin() || (isVerifiedUser() && existing().submittedByUid == request.auth.uid));
+
+      // Query Enforcer: No blanket list reads; no get()/exists() inside list
+      allow list: if isAdmin() || (isVerifiedUser() && existing().submittedByUid == request.auth.uid);
+
+      // Create: Verified user creating their own submission (or admin importing/creating)
+      allow create: if isVerifiedUser() &&
+        isValidId(socioId) &&
+        hasExactSocioKeys(incoming()) &&
+        isValidSocio(incoming()) &&
+        incoming().submittedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      // Update: Strictly admins, preserving immutable ownership & creation timestamp
+      allow update: if isAdmin() &&
+        isValidId(socioId) &&
+        isValidSocio(incoming()) &&
+        incoming().submittedByUid == existing().submittedByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'cognome',
+          'nome',
+          'cf',
+          'email',
+          'telefono',
+          'consenso24',
+          'consenso25',
+          'autorizzazioneImmagine',
+          'data_registrazione',
+          'quotaPagata',
+          'importoPagato',
+          'dataPagamento',
+          'numeroRicevuta',
+          'updatedAt'
+        ]);
+
+      // Delete: Strictly admins
+      allow delete: if isAdmin() && isValidId(socioId);
+    }
+  }
+}

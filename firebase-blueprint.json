@@ -1,0 +1,156 @@
+{
+  "entities": {
+    "Socio": {
+      "title": "Socio",
+      "description": "Scheda di tesseramento ACSI per un socio dell'APS DIS_ASTER.",
+      "type": "object",
+      "properties": {
+        "cognome": {
+          "type": "string",
+          "description": "Cognome del socio in maiuscolo.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "nome": {
+          "type": "string",
+          "description": "Nome del socio in maiuscolo.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "cf": {
+          "type": "string",
+          "description": "Codice Fiscale italiano (16 caratteri alfanumerici).",
+          "minLength": 16,
+          "maxLength": 16,
+          "pattern": "^[A-Z]{6}[0-9LMNPQRSTUV]{2}[ABCDEHLMPRST][0-9LMNPQRSTUV]{2}[A-Z][0-9LMNPQRSTUV]{3}[A-Z]$"
+        },
+        "email": {
+          "type": "string",
+          "description": "Indirizzo email opzionale del socio.",
+          "maxLength": 160
+        },
+        "telefono": {
+          "type": "string",
+          "description": "Numero di cellulare del socio.",
+          "minLength": 6,
+          "maxLength": 25,
+          "pattern": "^[+0-9\\s()-]{6,25}$"
+        },
+        "consenso24": {
+          "type": "string",
+          "description": "Consenso trattamento dati punto 2.4.",
+          "enum": ["Presto il consenso", "Non presto"]
+        },
+        "consenso25": {
+          "type": "string",
+          "description": "Consenso trattamento dati punto 2.5.",
+          "enum": ["Presto il consenso", "Non presto"]
+        },
+        "autorizzazioneImmagine": {
+          "type": "string",
+          "description": "Autorizzazione uso immagine.",
+          "enum": ["Autorizzo", "Non autorizzo"]
+        },
+        "accettoStatuto": {
+          "type": "boolean",
+          "description": "Accettazione obbligatoria dello Statuto APS DIS_ASTER."
+        },
+        "accettoPrivacy": {
+          "type": "boolean",
+          "description": "Accettazione obbligatoria informativa GDPR."
+        },
+        "data_registrazione": {
+          "type": "string",
+          "description": "Data di registrazione leggibile (dd/mm/yyyy).",
+          "minLength": 8,
+          "maxLength": 20
+        },
+        "submittedByUid": {
+          "type": "string",
+          "description": "UID dell'utente autenticato che ha inviato la scheda.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "quotaPagata": {
+          "type": "boolean",
+          "description": "Indica se la quota associativa è stata incassata in Reception (solo Admin)."
+        },
+        "importoPagato": {
+          "type": "number",
+          "description": "Importo versato in Euro registrato nella ricevuta (solo Admin)."
+        },
+        "dataPagamento": {
+          "type": "string",
+          "description": "Data di emissione della ricevuta di pagamento (dd/mm/yyyy).",
+          "maxLength": 20
+        },
+        "numeroRicevuta": {
+          "type": "string",
+          "description": "Numero identificativo della ricevuta associativa.",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server di creazione."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server di ultimo aggiornamento."
+        }
+      },
+      "required": [
+        "cognome",
+        "nome",
+        "cf",
+        "email",
+        "telefono",
+        "consenso24",
+        "consenso25",
+        "autorizzazioneImmagine",
+        "accettoStatuto",
+        "accettoPrivacy",
+        "data_registrazione",
+        "submittedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AssociationSettings": {
+      "title": "AssociationSettings",
+      "description": "Impostazioni annuali del costo tessera dell'associazione APS DIS_ASTER.",
+      "type": "object",
+      "properties": {
+        "annoTesseramento": {
+          "type": "integer",
+          "description": "Anno di riferimento del tesseramento (es. 2026)."
+        },
+        "costoTessera": {
+          "type": "number",
+          "description": "Quota annuale tessera socio in Euro."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server di ultimo aggiornamento."
+        }
+      },
+      "required": ["annoTesseramento", "costoTessera", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/soci/{socioId}": {
+      "schema": {
+        "$ref": "#/entities/Socio"
+      },
+      "description": "Collezione dei tesserati APS DIS_ASTER con accesso riservato al proprietario della scheda e agli amministratori."
+    },
+    "/settings/{settingId}": {
+      "schema": {
+        "$ref": "#/entities/AssociationSettings"
+      },
+      "description": "Configurazione pubblica dell'associazione (anno e costo tessera), modificabile esclusivamente dagli amministratori."
+    }
+  }
+}

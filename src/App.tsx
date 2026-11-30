@@ -1,0 +1,563 @@
+import { useCallback, useEffect, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getCountFromServer,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  where,
+} from 'firebase/firestore';
+import { CheckCircle2, FileDown, LogIn, LogOut, X } from 'lucide-react';
+import { CfBarcode } from './components/CfBarcode';
+import { LineupArchivio } from './components/LineupArchivio';
+import { SocioForm } from './components/SocioForm';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  isUserAdmin,
+  OperationType,
+  signInWithGoogle,
+  signOutUser,
+} from './firebase';
+import type { AssociationSettings, Socio } from './types';
+import { generaSocioPDF } from './utils/pdfGenerator';
+
+type ActiveTab = 'form' | 'archivio';
+
+const INITIAL_ADMIN_LIMIT = 50;
+const ADMIN_LOAD_STEP = 50;
+
+const DEFAULT_ASSOCIATION_SETTINGS: AssociationSettings = {
+  annoTesseramento: new Date().getFullYear(),
+  costoTessera: 5,
+};
+
+function formatQuota(amount: number): string {
+  return Number.isInteger(amount)
+    ? `${amount}€`
+    : `${amount.toFixed(2).replace('.', ',')}€`;
+}
+
+export default function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>('form');
+  const [editingSocio, setEditingSocio] = useState<Socio | null>(null);
+
+  const [soci, setSoci] = useState<Socio[]>([]);
+  const [loadingSoci, setLoadingSoci] = useState(false);
+  const [sociError, setSociError] = useState<string | null>(null);
+  const [loadedLimit, setLoadedLimit] = useState<number | null>(INITIAL_ADMIN_LIMIT);
+  const [totalSociCount, setTotalSociCount] = useState<number | null>(null);
+  const [associationSettings, setAssociationSettings] =
+    useState<AssociationSettings>(DEFAULT_ASSOCIATION_SETTINGS);
+
+  const [toast, setToast] = useState<{
+    message: string;
+    socioForPdf?: Socio;
+  } | null>(null);
+  const [submittedReceipt, setSubmittedReceipt] = useState<Socio | null>(null);
+
+  const admin = isUserAdmin(user);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
+      setUser(firebaseUser);
+      if (firebaseUser) {
+        setAuthError(null);
+      }
+      setAuthReady(true);
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    const settingsRef = doc(db, 'settings', 'association');
+    const unsub = onSnapshot(
+      settingsRef,
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as Partial<AssociationSettings>;
+          setAssociationSettings({
+            annoTesseramento:
+              typeof data.annoTesseramento === 'number'
+                ? data.annoTesseramento
+                : DEFAULT_ASSOCIATION_SETTINGS.annoTesseramento,
+            costoTessera:
+              typeof data.costoTessera === 'number'
+                ? data.costoTessera
+                : DEFAULT_ASSOCIATION_SETTINGS.costoTessera,
+          });
+        }
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.GET, 'settings/association');
+      }
+    );
+    return () => unsub();
+  }, []);
+
+  const refreshTotalSociCount = useCallback(async () => {
+    if (!authReady || !user || !user.emailVerified || !admin) {
+      setTotalSociCount(null);
+      return;
+    }
+    try {
+      const countSnap = await getCountFromServer(collection(db, 'soci'));
+      setTotalSociCount(countSnap.data().count);
+    } catch {
+      // Fall back gracefully to loaded count if aggregation is unavailable
+    }
+  }, [authReady, user, admin]);
+
+  useEffect(() => {
+    if (activeTab === 'archivio' && admin) {
+      void refreshTotalSociCount();
+    }
+  }, [activeTab, admin, refreshTotalSociCount]);
+
+  useEffect(() => {
+    if (
+      !authReady ||
+      !user ||
+      !user.emailVerified ||
+      activeTab !== 'archivio'
+    ) {
+      if (!user || !user.emailVerified) {
+        setSoci([]);
+        setTotalSociCount(null);
+      }
+      setLoadingSoci(false);
+      return;
+    }
+
+    setLoadingSoci(true);
+    setSociError(null);
+
+    const q = admin
+      ? loadedLimit !== null
+        ? query(
+            collection(db, 'soci'),
+            orderBy('createdAt', 'desc'),
+            limit(loadedLimit)
+          )
+        : query(collection(db, 'soci'), orderBy('createdAt', 'desc'))
+      : query(collection(db, 'soci'), where('submittedByUid', '==', user.uid));
+
+    const unsub = onSnapshot(
+      q,
+      (snapshot) => {
+        const items: Socio[] = [];
+        snapshot.forEach((d) => {
+          const data = d.data() as Omit<Socio, 'id'>;
+          items.push({ id: d.id, ...data });
+        });
+
+        if (!admin) {
+          items.sort((a, b) => {
+            const ta = a.createdAt?.toMillis?.() ?? 0;
+            const tb = b.createdAt?.toMillis?.() ?? 0;
+            return tb - ta;
+          });
+        }
+
+        setSoci(items);
+        if (admin && loadedLimit === null) {
+          setTotalSociCount(items.length);
+        }
+        setLoadingSoci(false);
+      },
+      (err) => {
+        setLoadingSoci(false);
+        setSociError('Permessi insufficienti o errore di lettura archivio.');
+        handleFirestoreError(err, OperationType.GET, 'soci');
+      }
+    );
+
+    return () => unsub();
+  }, [authReady, user, admin, activeTab, loadedLimit]);
+
+  const fetchAllSociForExport = useCallback(async (): Promise<Socio[]> => {
+    if (
+      !admin ||
+      loadedLimit === null ||
+      (totalSociCount !== null && soci.length >= totalSociCount)
+    ) {
+      return soci;
+    }
+    try {
+      const snap = await getDocs(
+        query(collection(db, 'soci'), orderBy('createdAt', 'desc'))
+      );
+      const allItems: Socio[] = [];
+      snap.forEach((d) => {
+        const data = d.data() as Omit<Socio, 'id'>;
+        allItems.push({ id: d.id, ...data });
+      });
+      setTotalSociCount(allItems.length);
+      return allItems;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'soci');
+    }
+  }, [admin, loadedLimit, totalSociCount, soci]);
+
+  const lookupSocioByCf = useCallback(
+    async (cf: string): Promise<Socio[]> => {
+      if (!admin || !user?.emailVerified) return [];
+      const cleanCf = cf.trim().toUpperCase();
+      if (cleanCf.length !== 16) return [];
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'soci'), where('cf', '==', cleanCf))
+        );
+        const found: Socio[] = [];
+        snap.forEach((d) => {
+          const data = d.data() as Omit<Socio, 'id'>;
+          found.push({ id: d.id, ...data });
+        });
+        return found;
+      } catch {
+        return [];
+      }
+    },
+    [admin, user]
+  );
+
+  const handleSignIn = async () => {
+    if (signingIn) return;
+    setAuthError(null);
+    setSigningIn(true);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (
+        code === 'auth/cancelled-popup-request' ||
+        code === 'auth/popup-closed-by-user'
+      ) {
+        return;
+      }
+      if (code === 'auth/popup-blocked') {
+        setAuthError(
+          'Il browser ha bloccato la finestra di accesso Google. Consenti i popup e riprova.'
+        );
+      } else if (code === 'auth/network-request-failed') {
+        setAuthError(
+          'Errore di rete durante l’accesso con Google. Controlla la connessione e riprova.'
+        );
+      } else {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Accesso con Google non riuscito.';
+        setAuthError(msg);
+      }
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setAuthError(null);
+    setEditingSocio(null);
+    setSubmittedReceipt(null);
+    setToast(null);
+    setActiveTab('form');
+    await signOutUser();
+  };
+
+  const handleEditSocio = (socio: Socio) => {
+    setEditingSocio(socio);
+    setActiveTab('form');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSaved = (message: string, savedSocio?: Socio) => {
+    const wasEditing = Boolean(editingSocio);
+    setEditingSocio(null);
+    if (!wasEditing && savedSocio) {
+      setToast(null);
+      setSubmittedReceipt(savedSocio);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      setToast({ message, socioForPdf: savedSocio });
+      if (wasEditing && admin) {
+        setActiveTab('archivio');
+      }
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#0e1015] text-zinc-100 flex flex-col">
+      {/* Top Bar Contract: 3 zones separated by gap-8 on desktop, compact single row on mobile */}
+      <header className="border-b border-[#272b36] bg-[#13161c]">
+        <div className="max-w-[1220px] mx-auto px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between gap-2 sm:gap-8">
+          {/* Zone 1: Single-element brand wordmark */}
+          <a
+            href="#top"
+            onClick={(e) => {
+              e.preventDefault();
+              setActiveTab('form');
+            }}
+            className="font-display text-sm sm:text-lg font-bold tracking-tight text-amber-400 whitespace-nowrap shrink-0"
+          >
+            APS DIS_ASTER
+          </a>
+
+          {/* Zone 2: Concise single-line navigation links */}
+          <nav
+            aria-label="Navigazione principale"
+            className="flex items-center gap-3 sm:gap-6 text-xs sm:text-sm font-medium min-w-0"
+          >
+            <button
+              type="button"
+              onClick={() => setActiveTab('form')}
+              className={`py-1.5 border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                activeTab === 'form'
+                  ? 'border-amber-400 text-zinc-100'
+                  : 'border-transparent text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              Modulo
+            </button>
+            {user && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('archivio')}
+                className={`py-1.5 border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeTab === 'archivio'
+                    ? 'border-amber-400 text-zinc-100'
+                    : 'border-transparent text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {admin ? 'Lineup' : 'Tessere'}
+              </button>
+            )}
+          </nav>
+
+          {/* Zone 3: 1 primary auth action */}
+          <div className="flex items-center gap-2 shrink-0">
+            {!authReady ? (
+              <span className="text-xs text-zinc-500 whitespace-nowrap">
+                Verifica...
+              </span>
+            ) : user ? (
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                title={user.email || 'Account Google'}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-2.5 sm:px-3.5 py-2 bg-[#171a21] hover:bg-zinc-800 border border-[#272b36] text-zinc-200 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <LogOut className="w-3.5 h-3.5 text-zinc-400" />
+                <span>Esci</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={signingIn}
+                onClick={() => void handleSignIn()}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 sm:px-4 py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-zinc-950 text-xs font-semibold rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span>{signingIn ? 'Accesso...' : 'Accedi'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-[1220px] w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+        {authError && (
+          <div
+            role="alert"
+            className="bg-red-500/10 border border-red-500/30 text-red-300 text-sm rounded-lg px-4 py-3 flex items-center justify-between gap-4"
+          >
+            <span>{authError}</span>
+            <button
+              type="button"
+              onClick={() => setAuthError(null)}
+              className="text-red-300 hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {submittedReceipt && activeTab === 'form' && (
+          <section
+            role="status"
+            aria-live="polite"
+            className="bg-[#171a21] border border-emerald-500/40 rounded-xl p-5 sm:p-7 space-y-5"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <CheckCircle2 className="w-6 h-6 text-emerald-400 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <h2 className="text-lg font-semibold text-emerald-300">
+                    Registrazione completata
+                  </h2>
+                  <p className="text-sm sm:text-base text-zinc-100 leading-relaxed">
+                    Modulo inviato correttamente, chiedere in Reception per la firma del
+                    modulo e pagare la quota di{' '}
+                    <strong className="text-amber-400 tabular-nums">
+                      {formatQuota(associationSettings.costoTessera)}
+                    </strong>
+                    .
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSubmittedReceipt(null)}
+                aria-label="Chiudi ricevuta"
+                className="text-zinc-400 hover:text-white p-1 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="pt-4 border-t border-[#272b36] flex flex-col md:flex-row md:items-center justify-between gap-5">
+              <div className="space-y-2">
+                <p className="text-xs font-medium text-zinc-400">
+                  Codice a barre e QR Code associati al Codice Fiscale (da mostrare in Reception)
+                </p>
+                <CfBarcode
+                  cf={submittedReceipt.cf}
+                  memberName={`${submittedReceipt.cognome} ${submittedReceipt.nome}`}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void generaSocioPDF(submittedReceipt, associationSettings)
+                  }
+                  className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <FileDown className="w-4 h-4" />
+                  Scarica Modulo PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSubmittedReceipt(null)}
+                  className="inline-flex items-center justify-center min-h-[42px] px-4 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Nuova registrazione
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {toast && (
+          <div
+            role="status"
+            className="bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 text-sm rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-4"
+          >
+            <div className="flex items-center gap-2.5">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>{toast.message}</span>
+            </div>
+            <div className="flex items-center gap-3">
+              {toast.socioForPdf && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void generaSocioPDF(toast.socioForPdf!, associationSettings)
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  Scarica PDF
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setToast(null)}
+                aria-label="Chiudi avviso"
+                className="text-emerald-300 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'form' ? (
+          <SocioForm
+            user={user}
+            isAdmin={admin}
+            signingIn={signingIn}
+            associationSettings={associationSettings}
+            editingSocio={editingSocio}
+            onCancelEdit={() => setEditingSocio(null)}
+            onSaved={handleSaved}
+            onNotify={(message) => setToast({ message })}
+            onSignIn={handleSignIn}
+          />
+        ) : user ? (
+          <LineupArchivio
+            user={user}
+            isAdmin={admin}
+            associationSettings={associationSettings}
+            soci={soci}
+            totalCount={
+              admin ? Math.max(totalSociCount ?? 0, soci.length) : soci.length
+            }
+            hasMoreOnServer={
+              admin &&
+              loadedLimit !== null &&
+              totalSociCount !== null &&
+              soci.length < totalSociCount
+            }
+            loading={loadingSoci}
+            error={sociError}
+            onEditSocio={handleEditSocio}
+            onGoToForm={() => setActiveTab('form')}
+            onLoadMore={() =>
+              setLoadedLimit((prev) =>
+                prev === null ? null : prev + ADMIN_LOAD_STEP
+              )
+            }
+            onLoadAll={() => setLoadedLimit(null)}
+            onExportAll={fetchAllSociForExport}
+            onLookupCf={lookupSocioByCf}
+            onRefreshCount={refreshTotalSociCount}
+            onNotify={(message) => setToast({ message })}
+          />
+        ) : null}
+      </main>
+
+      <footer className="border-t border-[#272b36] py-5 text-xs text-zinc-500">
+        <div className="max-w-[1220px] mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-2 text-center sm:text-left">
+          <div>APS DIS_ASTER · Via IV Novembre, Crema (CR) · CF 91046610191</div>
+          {user && (
+            <div className="flex flex-wrap items-center justify-center gap-3 text-zinc-400">
+              <span className="truncate max-w-[240px]">{user.email}</span>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                className="text-amber-400 hover:text-amber-300 font-medium underline underline-offset-4 cursor-pointer"
+              >
+                Esci dall&apos;account
+              </button>
+            </div>
+          )}
+        </div>
+      </footer>
+    </div>
+  );
+}

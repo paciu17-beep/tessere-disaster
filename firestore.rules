@@ -47,6 +47,11 @@ service cloud.firestore {
         (val == '' || val.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$'));
     }
 
+    function isValidQrImage(val) {
+      return val is string && val.size() <= 200000 &&
+        (val == '' || val.matches('^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$'));
+    }
+
     function isValidSocio(data) {
       return data is map &&
         data.cognome is string && data.cognome.size() >= 1 && data.cognome.size() <= 80 &&
@@ -64,9 +69,22 @@ service cloud.firestore {
         data.data_registrazione is string && data.data_registrazione.size() >= 8 && data.data_registrazione.size() <= 20 &&
         data.submittedByUid is string && data.submittedByUid.size() >= 1 && data.submittedByUid.size() <= 128 &&
         (!('quotaPagata' in data) || data.quotaPagata is bool) &&
+        (!('tesseraFatta' in data) || data.tesseraFatta is bool) &&
         (!('importoPagato' in data) || ((data.importoPagato is int || data.importoPagato is float) && data.importoPagato >= 0 && data.importoPagato <= 10000)) &&
         (!('dataPagamento' in data) || (data.dataPagamento is string && data.dataPagamento.size() <= 20)) &&
         (!('numeroRicevuta' in data) || (data.numeroRicevuta is string && data.numeroRicevuta.size() <= 40)) &&
+        (!('tesseraQrImage' in data) || isValidQrImage(data.tesseraQrImage)) &&
+        (!('tesseraQrText' in data) || (data.tesseraQrText is string && data.tesseraQrText.size() <= 1000)) &&
+        (!('numeroProgressivo' in data) || (data.numeroProgressivo is int && data.numeroProgressivo >= 1 && data.numeroProgressivo <= 1000000)) &&
+        (!('dataNascita' in data) || (data.dataNascita is string && data.dataNascita.size() <= 20)) &&
+        (!('luogoNascita' in data) || (data.luogoNascita is string && data.luogoNascita.size() <= 100)) &&
+        (!('residenza' in data) || (data.residenza is string && data.residenza.size() <= 180)) &&
+        (!('dataAmmissione' in data) || (data.dataAmmissione is string && data.dataAmmissione.size() <= 20)) &&
+        (!('estremiDelibera' in data) || (data.estremiDelibera is string && data.estremiDelibera.size() <= 120)) &&
+        (!('categoriaSocio' in data) || (data.categoriaSocio is string && data.categoriaSocio.size() <= 40)) &&
+        (!('numeroTessera' in data) || (data.numeroTessera is string && data.numeroTessera.size() <= 40)) &&
+        (!('dataCessazione' in data) || (data.dataCessazione is string && data.dataCessazione.size() <= 20)) &&
+        (!('causaCessazione' in data) || (data.causaCessazione is string && data.causaCessazione.size() <= 120)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -87,22 +105,60 @@ service cloud.firestore {
         'submittedByUid',
         'createdAt',
         'updatedAt'
-      ]) && data.keys().hasOnly([
-        'cognome',
-        'nome',
-        'cf',
-        'email',
-        'telefono',
-        'consenso24',
-        'consenso25',
-        'autorizzazioneImmagine',
-        'accettoStatuto',
-        'accettoPrivacy',
-        'data_registrazione',
-        'submittedByUid',
-        'createdAt',
-        'updatedAt'
-      ]);
+      ]) && (
+        data.keys().hasOnly([
+          'cognome',
+          'nome',
+          'cf',
+          'email',
+          'telefono',
+          'consenso24',
+          'consenso25',
+          'autorizzazioneImmagine',
+          'accettoStatuto',
+          'accettoPrivacy',
+          'data_registrazione',
+          'submittedByUid',
+          'dataNascita',
+          'luogoNascita',
+          'residenza',
+          'createdAt',
+          'updatedAt'
+        ]) || (
+          isAdmin() &&
+          data.keys().hasOnly([
+            'cognome',
+            'nome',
+            'cf',
+            'email',
+            'telefono',
+            'consenso24',
+            'consenso25',
+            'autorizzazioneImmagine',
+            'accettoStatuto',
+            'accettoPrivacy',
+            'data_registrazione',
+            'submittedByUid',
+            'dataNascita',
+            'luogoNascita',
+            'residenza',
+            'numeroProgressivo',
+            'dataAmmissione',
+            'estremiDelibera',
+            'categoriaSocio',
+            'numeroTessera',
+            'dataCessazione',
+            'causaCessazione',
+            'quotaPagata',
+            'tesseraFatta',
+            'importoPagato',
+            'dataPagamento',
+            'numeroRicevuta',
+            'createdAt',
+            'updatedAt'
+          ])
+        )
+      );
     }
 
     function isValidAssociationSettings(data) {
@@ -143,13 +199,21 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    function isSocioOwner() {
+      return isVerifiedUser() && (
+        existing().submittedByUid == request.auth.uid ||
+        (request.auth.token.email is string &&
+         request.auth.token.email.size() > 0 &&
+         existing().email == request.auth.token.email.lower())
+      );
+    }
+
     match /soci/{socioId} {
-      // PII Isolation: Only admins or the submitting user can read individual documents
-      allow get: if isValidId(socioId) &&
-        (isAdmin() || (isVerifiedUser() && existing().submittedByUid == request.auth.uid));
+      // PII Isolation: Only admins, the submitting user, or the member whose verified Google email matches the record email can read
+      allow get: if isValidId(socioId) && (isAdmin() || isSocioOwner());
 
       // Query Enforcer: No blanket list reads; no get()/exists() inside list
-      allow list: if isAdmin() || (isVerifiedUser() && existing().submittedByUid == request.auth.uid);
+      allow list: if isAdmin() || isSocioOwner();
 
       // Create: Verified user creating their own submission (or admin importing/creating)
       allow create: if isVerifiedUser() &&
@@ -178,9 +242,22 @@ service cloud.firestore {
           'autorizzazioneImmagine',
           'data_registrazione',
           'quotaPagata',
+          'tesseraFatta',
           'importoPagato',
           'dataPagamento',
           'numeroRicevuta',
+          'tesseraQrImage',
+          'tesseraQrText',
+          'numeroProgressivo',
+          'dataNascita',
+          'luogoNascita',
+          'residenza',
+          'dataAmmissione',
+          'estremiDelibera',
+          'categoriaSocio',
+          'numeroTessera',
+          'dataCessazione',
+          'causaCessazione',
           'updatedAt'
         ]);
 

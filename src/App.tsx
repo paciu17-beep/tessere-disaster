@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   collection,
@@ -11,7 +11,15 @@ import {
   query,
   where,
 } from 'firebase/firestore';
-import { CheckCircle2, FileDown, LogIn, LogOut, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  FileDown,
+  Loader2,
+  LogIn,
+  LogOut,
+  X,
+} from 'lucide-react';
 import { CfBarcode } from './components/CfBarcode';
 import { LineupArchivio } from './components/LineupArchivio';
 import { SocioForm } from './components/SocioForm';
@@ -25,6 +33,7 @@ import {
   signOutUser,
 } from './firebase';
 import type { AssociationSettings, Socio } from './types';
+import { getMembershipExpiryInfo } from './utils/membershipExpiry';
 import { generaSocioPDF } from './utils/pdfGenerator';
 
 type ActiveTab = 'form' | 'archivio';
@@ -65,12 +74,36 @@ export default function App() {
     socioForPdf?: Socio;
   } | null>(null);
   const [submittedReceipt, setSubmittedReceipt] = useState<Socio | null>(null);
+  const [expiryBannerDismissed, setExpiryBannerDismissed] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
 
   const admin = isUserAdmin(user);
+
+  const expiringMemberCards = useMemo(() => {
+    if (!user || admin) return [];
+    return soci
+      .map((socio) => ({
+        socio,
+        expiry: getMembershipExpiryInfo(socio),
+      }))
+      .filter(
+        ({ expiry }) =>
+          expiry.status === 'expired' || expiry.status === 'warning_10d'
+      )
+      .sort(
+        (a, b) =>
+          (a.expiry.daysRemaining ?? 9999) - (b.expiry.daysRemaining ?? 9999)
+      );
+  }, [user, admin, soci]);
+
+  const hasExpiredMemberCard = expiringMemberCards.some(
+    ({ expiry }) => expiry.status === 'expired'
+  );
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
+      setExpiryBannerDismissed(false);
       if (firebaseUser) {
         setAuthError(null);
       }
@@ -125,12 +158,13 @@ export default function App() {
   }, [activeTab, admin, refreshTotalSociCount]);
 
   useEffect(() => {
-    if (
-      !authReady ||
-      !user ||
-      !user.emailVerified ||
-      activeTab !== 'archivio'
-    ) {
+    const shouldLoadForUser =
+      authReady &&
+      Boolean(user) &&
+      Boolean(user?.emailVerified) &&
+      (!admin || activeTab === 'archivio');
+
+    if (!shouldLoadForUser || !user) {
       if (!user || !user.emailVerified) {
         setSoci([]);
         setTotalSociCount(null);
@@ -142,47 +176,111 @@ export default function App() {
     setLoadingSoci(true);
     setSociError(null);
 
-    const q = admin
-      ? loadedLimit !== null
-        ? query(
-            collection(db, 'soci'),
-            orderBy('createdAt', 'desc'),
-            limit(loadedLimit)
-          )
-        : query(collection(db, 'soci'), orderBy('createdAt', 'desc'))
-      : query(collection(db, 'soci'), where('submittedByUid', '==', user.uid));
+    if (admin) {
+      const q =
+        loadedLimit !== null
+          ? query(
+              collection(db, 'soci'),
+              orderBy('createdAt', 'desc'),
+              limit(loadedLimit)
+            )
+          : query(collection(db, 'soci'), orderBy('createdAt', 'desc'));
 
-    const unsub = onSnapshot(
-      q,
-      (snapshot) => {
-        const items: Socio[] = [];
-        snapshot.forEach((d) => {
-          const data = d.data() as Omit<Socio, 'id'>;
-          items.push({ id: d.id, ...data });
-        });
-
-        if (!admin) {
-          items.sort((a, b) => {
-            const ta = a.createdAt?.toMillis?.() ?? 0;
-            const tb = b.createdAt?.toMillis?.() ?? 0;
-            return tb - ta;
+      const unsub = onSnapshot(
+        q,
+        (snapshot) => {
+          const items: Socio[] = [];
+          snapshot.forEach((d) => {
+            const data = d.data() as Omit<Socio, 'id'>;
+            items.push({ id: d.id, ...data });
           });
-        }
 
-        setSoci(items);
-        if (admin && loadedLimit === null) {
-          setTotalSociCount(items.length);
+          setSoci(items);
+          if (loadedLimit === null) {
+            setTotalSociCount(items.length);
+          }
+          setLoadingSoci(false);
+        },
+        (err) => {
+          setLoadingSoci(false);
+          setSociError('Permessi insufficienti o errore di lettura archivio.');
+          handleFirestoreError(err, OperationType.GET, 'soci');
         }
+      );
+
+      return () => unsub();
+    }
+
+    const normalizedUserEmail = user.email?.trim().toLowerCase() ?? '';
+    const byUidMap = new Map<string, Socio>();
+    const byEmailMap = new Map<string, Socio>();
+    let uidLoaded = false;
+    let emailLoaded = !normalizedUserEmail;
+
+    const syncMergedMemberSoci = () => {
+      const merged = new Map<string, Socio>();
+      byUidMap.forEach((socio, id) => merged.set(id, socio));
+      byEmailMap.forEach((socio, id) => merged.set(id, socio));
+      const items = Array.from(merged.values()).sort((a, b) => {
+        const ta = a.createdAt?.toMillis?.() ?? 0;
+        const tb = b.createdAt?.toMillis?.() ?? 0;
+        return tb - ta;
+      });
+      setSoci(items);
+      if (uidLoaded && emailLoaded) {
         setLoadingSoci(false);
-      },
-      (err) => {
-        setLoadingSoci(false);
-        setSociError('Permessi insufficienti o errore di lettura archivio.');
-        handleFirestoreError(err, OperationType.GET, 'soci');
       }
+    };
+
+    const unsubs: Array<() => void> = [];
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'soci'), where('submittedByUid', '==', user.uid)),
+        (snapshot) => {
+          byUidMap.clear();
+          snapshot.forEach((d) => {
+            const data = d.data() as Omit<Socio, 'id'>;
+            byUidMap.set(d.id, { id: d.id, ...data });
+          });
+          uidLoaded = true;
+          syncMergedMemberSoci();
+        },
+        (err) => {
+          uidLoaded = true;
+          setLoadingSoci(false);
+          setSociError('Permessi insufficienti o errore di lettura archivio.');
+          handleFirestoreError(err, OperationType.GET, 'soci');
+        }
+      )
     );
 
-    return () => unsub();
+    if (normalizedUserEmail) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'soci'), where('email', '==', normalizedUserEmail)),
+          (snapshot) => {
+            byEmailMap.clear();
+            snapshot.forEach((d) => {
+              const data = d.data() as Omit<Socio, 'id'>;
+              byEmailMap.set(d.id, { id: d.id, ...data });
+            });
+            emailLoaded = true;
+            syncMergedMemberSoci();
+          },
+          (err) => {
+            emailLoaded = true;
+            setLoadingSoci(false);
+            setSociError('Permessi insufficienti o errore di lettura archivio.');
+            handleFirestoreError(err, OperationType.GET, 'soci');
+          }
+        )
+      );
+    }
+
+    return () => {
+      unsubs.forEach((fn) => fn());
+    };
   }, [authReady, user, admin, activeTab, loadedLimit]);
 
   const fetchAllSociForExport = useCallback(async (): Promise<Socio[]> => {
@@ -298,6 +396,18 @@ export default function App() {
     }
   };
 
+  const handleDownloadSocioPdf = async (socio: Socio) => {
+    if (downloadingPdf) return;
+    setDownloadingPdf(true);
+    try {
+      await generaSocioPDF(socio, associationSettings);
+    } catch {
+      setAuthError('Impossibile generare o scaricare il modulo PDF.');
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-[#0e1015] text-zinc-100 flex flex-col">
       {/* Top Bar Contract: 3 zones separated by gap-8 on desktop, compact single row on mobile */}
@@ -394,6 +504,115 @@ export default function App() {
           </div>
         )}
 
+        {user &&
+          !admin &&
+          expiringMemberCards.length > 0 &&
+          !expiryBannerDismissed && (
+            <section
+              role="alert"
+              className={`bg-[#171a21] border rounded-xl p-4 sm:p-5 space-y-3 ${
+                hasExpiredMemberCard
+                  ? 'border-red-500/40'
+                  : 'border-amber-500/40'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <AlertTriangle
+                    className={`w-5 h-5 shrink-0 mt-0.5 ${
+                      hasExpiredMemberCard ? 'text-red-400' : 'text-amber-400'
+                    }`}
+                  />
+                  <div className="space-y-1">
+                    <h2
+                      className={`text-sm sm:text-base font-semibold ${
+                        hasExpiredMemberCard ? 'text-red-300' : 'text-amber-300'
+                      }`}
+                    >
+                      {hasExpiredMemberCard
+                        ? 'Attenzione: tessera ACSI scaduta o in scadenza'
+                        : 'Avviso scadenza tessera ACSI (entro 10 giorni)'}
+                    </h2>
+                    <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
+                      La tessera ha validità 365 giorni. Passa in Reception per il
+                      rinnovo (quota{' '}
+                      <span className="font-semibold text-amber-400 tabular-nums">
+                        {formatQuota(associationSettings.costoTessera)}
+                      </span>
+                      ) oppure invia una nuova richiesta dal modulo.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setExpiryBannerDismissed(true)}
+                  aria-label="Chiudi avviso scadenza"
+                  className="text-zinc-400 hover:text-white p-1 cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="pt-3 border-t border-[#272b36] divide-y divide-[#272b36]">
+                {expiringMemberCards.map(({ socio, expiry }) => (
+                  <div
+                    key={socio.id}
+                    className="py-2 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-xs sm:text-sm"
+                  >
+                    <div className="text-zinc-200">
+                      <span className="font-medium">
+                        {socio.cognome} {socio.nome}
+                      </span>
+                      <span className="text-zinc-600 mx-2" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="font-mono text-zinc-400 tabular-nums">
+                        {socio.cf}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+                      <span
+                        className={`font-semibold ${
+                          expiry.status === 'expired'
+                            ? 'text-red-400'
+                            : 'text-amber-400'
+                        }`}
+                      >
+                        {expiry.shortLabel}
+                      </span>
+                      <span className="text-zinc-600" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="text-zinc-400 font-mono">
+                        Scadenza {expiry.expiryFormatted}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                {activeTab === 'form' ? (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('archivio')}
+                    className="inline-flex items-center justify-center min-h-[40px] px-4 py-2 bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Vedi Le Mie Tessere
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('form')}
+                    className="inline-flex items-center justify-center min-h-[40px] px-4 py-2 bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Compila nuovo modulo
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
+
         {submittedReceipt && activeTab === 'form' && (
           <section
             role="status"
@@ -430,23 +649,27 @@ export default function App() {
             <div className="pt-4 border-t border-[#272b36] flex flex-col md:flex-row md:items-center justify-between gap-5">
               <div className="space-y-2">
                 <p className="text-xs font-medium text-zinc-400">
-                  Codice a barre e QR Code associati al Codice Fiscale (da mostrare in Reception)
+                  Codice a barre associato al Codice Fiscale (da mostrare in Reception)
                 </p>
                 <CfBarcode
                   cf={submittedReceipt.cf}
                   memberName={`${submittedReceipt.cognome} ${submittedReceipt.nome}`}
+                  mode="barcode"
                 />
               </div>
 
               <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-3 shrink-0">
                 <button
                   type="button"
-                  onClick={() =>
-                    void generaSocioPDF(submittedReceipt, associationSettings)
-                  }
-                  className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  disabled={downloadingPdf}
+                  onClick={() => void handleDownloadSocioPdf(submittedReceipt)}
+                  className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
                 >
-                  <FileDown className="w-4 h-4" />
+                  {downloadingPdf ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <FileDown className="w-4 h-4" />
+                  )}
                   Scarica Modulo PDF
                 </button>
                 <button
@@ -474,12 +697,15 @@ export default function App() {
               {toast.socioForPdf && (
                 <button
                   type="button"
-                  onClick={() =>
-                    void generaSocioPDF(toast.socioForPdf!, associationSettings)
-                  }
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                  disabled={downloadingPdf}
+                  onClick={() => void handleDownloadSocioPdf(toast.socioForPdf!)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-semibold rounded-md transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
                 >
-                  <FileDown className="w-3.5 h-3.5" />
+                  {downloadingPdf ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <FileDown className="w-3.5 h-3.5" />
+                  )}
                   Scarica PDF
                 </button>
               )}

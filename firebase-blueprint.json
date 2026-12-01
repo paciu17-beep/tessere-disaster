@@ -75,6 +75,10 @@
           "type": "boolean",
           "description": "Indica se la quota associativa è stata incassata in Reception (solo Admin)."
         },
+        "tesseraFatta": {
+          "type": "boolean",
+          "description": "Indica se la tessera fisica/ACSI del socio è stata emessa/completata (solo Admin)."
+        },
         "importoPagato": {
           "type": "number",
           "description": "Importo versato in Euro registrato nella ricevuta (solo Admin)."
@@ -88,6 +92,66 @@
           "type": "string",
           "description": "Numero identificativo della ricevuta associativa.",
           "maxLength": 40
+        },
+        "tesseraQrImage": {
+          "type": "string",
+          "description": "Immagine PNG/WebP/JPEG in data URL del QR Code ufficiale estratto da PDF e assegnato dall'admin alla tessera del socio.",
+          "maxLength": 200000,
+          "pattern": "^$|^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$"
+        },
+        "tesseraQrText": {
+          "type": "string",
+          "description": "Eventuale contenuto testuale decodificato dal QR Code assegnato dall'admin.",
+          "maxLength": 1000
+        },
+        "numeroProgressivo": {
+          "type": "integer",
+          "description": "Numero progressivo del socio nel Libro Soci APS."
+        },
+        "dataNascita": {
+          "type": "string",
+          "description": "Data di nascita del socio (gg/mm/aaaa).",
+          "maxLength": 20
+        },
+        "luogoNascita": {
+          "type": "string",
+          "description": "Comune/luogo di nascita del socio.",
+          "maxLength": 100
+        },
+        "residenza": {
+          "type": "string",
+          "description": "Indirizzo di residenza completo del socio.",
+          "maxLength": 180
+        },
+        "dataAmmissione": {
+          "type": "string",
+          "description": "Data di ammissione formale a socio (gg/mm/aaaa).",
+          "maxLength": 20
+        },
+        "estremiDelibera": {
+          "type": "string",
+          "description": "Estremi della delibera di ammissione (es. Verbale CD n. ...).",
+          "maxLength": 120
+        },
+        "categoriaSocio": {
+          "type": "string",
+          "description": "Categoria associativa (Ordinario, Fondatore, Sostenitore, Volontario).",
+          "maxLength": 40
+        },
+        "numeroTessera": {
+          "type": "string",
+          "description": "Numero della tessera associativa ACSI/APS.",
+          "maxLength": 40
+        },
+        "dataCessazione": {
+          "type": "string",
+          "description": "Data di cessazione della qualifica di socio (gg/mm/aaaa), mantenendo lo storico.",
+          "maxLength": 20
+        },
+        "causaCessazione": {
+          "type": "string",
+          "description": "Causa di cessazione (es. Dimissioni volontarie, Morosità, Esclusione).",
+          "maxLength": 120
         },
         "createdAt": {
           "type": "string",

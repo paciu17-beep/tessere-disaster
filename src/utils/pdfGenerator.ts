@@ -4,6 +4,30 @@ import {
   generateQrCodeDataUrl,
 } from '../components/CfBarcode';
 import type { AssociationSettings, Socio } from '../types';
+import { getSocioBirthInfo } from './codiceFiscaleCodec';
+import { getMembershipExpiryInfo } from './membershipExpiry';
+
+function triggerPdfDownload(doc: jsPDF, fileName: string): void {
+  if (typeof document !== 'undefined' && typeof URL !== 'undefined') {
+    try {
+      const pdfBlob = doc.output('blob');
+      const url = URL.createObjectURL(pdfBlob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = fileName;
+      link.rel = 'noopener';
+      link.style.display = 'none';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 40_000);
+      return;
+    } catch {
+      // Fall back to jsPDF built-in save
+    }
+  }
+  doc.save(fileName);
+}
 
 export async function generaSocioPDF(
   s: Socio,
@@ -52,10 +76,18 @@ export async function generaSocioPDF(
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(10);
+  const birth = getSocioBirthInfo(s);
   const memberFields = [
     `Cognome: ${s.cognome || '—'}`,
     `Nome: ${s.nome || '—'}`,
     `Codice Fiscale: ${s.cf || '—'}`,
+    ...(birth.dataNascita || birth.luogoNascita
+      ? [
+          `Nascita: ${[birth.luogoNascita, birth.dataNascita]
+            .filter(Boolean)
+            .join(' · ')}`,
+        ]
+      : []),
     `E-mail: ${s.email || '—'}`,
     `Cellulare: ${s.telefono || '—'}`,
   ];
@@ -84,18 +116,19 @@ export async function generaSocioPDF(
   doc.setFontSize(9);
   const c24 = (s.consenso24 || 'NON SPECIFICATO').toUpperCase();
   const c25 = (s.consenso25 || 'NON SPECIFICATO').toUpperCase();
-  doc.text(
+  const c24Lines = doc.splitTextToSize(
     `Trattamento dati personali per le finalità indicate al punto 2.4: ${c24}`,
-    marginX,
-    y
-  );
-  y += 5.5;
-  doc.text(
+    maxWidth
+  ) as string[];
+  doc.text(c24Lines, marginX, y);
+  y += c24Lines.length * 4.5 + 1;
+
+  const c25Lines = doc.splitTextToSize(
     `Trattamento dati personali per le finalità indicate al punto 2.5: ${c25}`,
-    marginX,
-    y
-  );
-  y += 8;
+    maxWidth
+  ) as string[];
+  doc.text(c25Lines, marginX, y);
+  y += c25Lines.length * 4.5 + 4;
 
   doc.setFontSize(10);
   doc.text('Autorizzazione uso Immagine', marginX, y);
@@ -112,8 +145,12 @@ export async function generaSocioPDF(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
   const imgAuth = (s.autorizzazioneImmagine || 'NON SPECIFICATO').toUpperCase();
-  doc.text(`Autorizzazione uso immagine: ${imgAuth}`, marginX, y);
-  y += 9;
+  const imgAuthLines = doc.splitTextToSize(
+    `Autorizzazione uso immagine: ${imgAuth}`,
+    maxWidth
+  ) as string[];
+  doc.text(imgAuthLines, marginX, y);
+  y += imgAuthLines.length * 4.5 + 4.5;
 
   doc.setFontSize(10);
   doc.text('Accettazione Statuto e Privacy', marginX, y);
@@ -121,35 +158,48 @@ export async function generaSocioPDF(
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
-  doc.text(
+  const statutoLines = doc.splitTextToSize(
     `- Accetto lo Statuto dell'APS DIS_ASTER (${s.accettoStatuto ? 'Letto e accettato' : 'Non confermato'})`,
-    marginX,
-    y
-  );
-  y += 5;
-  doc.text(
+    maxWidth
+  ) as string[];
+  doc.text(statutoLines, marginX, y);
+  y += statutoLines.length * 4.5 + 0.5;
+
+  const privacyLines = doc.splitTextToSize(
     `- Accetto l'Informativa sulla Privacy (${s.accettoPrivacy ? 'Autorizzo il trattamento secondo GDPR' : 'Non confermato'})`,
-    marginX,
-    y
-  );
-  y += 12;
+    maxWidth
+  ) as string[];
+  doc.text(privacyLines, marginX, y);
+  y += privacyLines.length * 4.5 + 7;
+
+  if (y + 28 > 282) {
+    doc.addPage();
+    y = 20;
+  }
 
   const barcodeDataUrl = generateBarcodeDataUrl(s.cf || '');
-  const qrDataUrl = await generateQrCodeDataUrl(s.cf || '');
   if (barcodeDataUrl) {
-    doc.addImage(barcodeDataUrl, 'PNG', 110, y - 2, 53, 16);
-  }
-  if (qrDataUrl) {
-    doc.addImage(qrDataUrl, 'PNG', 166, y - 5, 24, 24);
+    try {
+      doc.addImage(barcodeDataUrl, 'PNG', 132, y - 2, 58, 17);
+    } catch {
+      // Ignore unexpected image encoding failure
+    }
   }
 
+  const expiry = getMembershipExpiryInfo(s);
   doc.text(`Data: ${s.data_registrazione || '—'}`, marginX, y);
-  y += 14;
+  if (expiry.expiryDate) {
+    doc.text(`Valida fino al: ${expiry.expiryFormatted}`, marginX, y + 5.5);
+  }
+  y += 15;
   doc.text('Firma del richiedente: ___________________________', marginX, y);
 
   const safeSurname = (s.cognome || 'Socio').replace(/[^a-zA-Z0-9_-]/g, '_');
   const safeName = (s.nome || '').replace(/[^a-zA-Z0-9_-]/g, '_');
-  doc.save(`Tesseramento_${safeSurname}${safeName ? '_' + safeName : ''}.pdf`);
+  triggerPdfDownload(
+    doc,
+    `Tesseramento_${safeSurname}${safeName ? '_' + safeName : ''}.pdf`
+  );
 }
 
 export interface RicevutaOptions {
@@ -239,12 +289,21 @@ export async function generaRicevutaPDF(
   y += noteLines.length * 4 + 6;
 
   const barcodeDataUrl = generateBarcodeDataUrl(s.cf || '');
-  const qrDataUrl = await generateQrCodeDataUrl(s.cf || '');
+  const qrDataUrl = s.tesseraQrImage || null;
   if (barcodeDataUrl) {
-    doc.addImage(barcodeDataUrl, 'PNG', marginX, y, 54, 16);
+    try {
+      doc.addImage(barcodeDataUrl, 'PNG', marginX, y, 54, 16);
+    } catch {
+      // Ignore unexpected image encoding failure
+    }
   }
   if (qrDataUrl) {
-    doc.addImage(qrDataUrl, 'PNG', 78, y - 2, 22, 22);
+    try {
+      const qrFormat = qrDataUrl.startsWith('data:image/jpeg') ? 'JPEG' : 'PNG';
+      doc.addImage(qrDataUrl, qrFormat, 78, y - 2, 22, 22);
+    } catch {
+      // Ignore unexpected image encoding failure
+    }
   }
 
   doc.setFontSize(9);
@@ -253,6 +312,9 @@ export async function generaRicevutaPDF(
 
   const safeSurname = (s.cognome || 'Socio').replace(/[^a-zA-Z0-9_-]/g, '_');
   const safeName = (s.nome || '').replace(/[^a-zA-Z0-9_-]/g, '_');
-  doc.save(`Ricevuta_${safeSurname}${safeName ? '_' + safeName : ''}.pdf`);
+  triggerPdfDownload(
+    doc,
+    `Ricevuta_${safeSurname}${safeName ? '_' + safeName : ''}.pdf`
+  );
 }
 

@@ -2,6 +2,7 @@ import { Timestamp } from 'firebase/firestore';
 
 export type ConsensoValue = 'Presto il consenso' | 'Non presto';
 export type ImmagineValue = 'Autorizzo' | 'Non autorizzo';
+export type CategoriaSocio = 'Ordinario' | 'Fondatore' | 'Sostenitore' | 'Volontario';
 
 export interface Socio {
   id: string;
@@ -18,9 +19,21 @@ export interface Socio {
   data_registrazione: string;
   submittedByUid: string;
   quotaPagata?: boolean;
+  tesseraFatta?: boolean;
   importoPagato?: number;
   dataPagamento?: string;
   numeroRicevuta?: string;
+  tesseraQrImage?: string;
+  tesseraQrText?: string;
+  numeroProgressivo?: number;
+  dataNascita?: string;
+  luogoNascita?: string;
+  dataAmmissione?: string;
+  estremiDelibera?: string;
+  categoriaSocio?: string;
+  numeroTessera?: string;
+  dataCessazione?: string;
+  causaCessazione?: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -37,6 +50,14 @@ export interface SocioFormState {
   accettoStatuto: boolean;
   accettoPrivacy: boolean;
   data_registrazione: string;
+  tesseraFatta: boolean;
+  numeroProgressivo: string;
+  dataAmmissione: string;
+  estremiDelibera: string;
+  categoriaSocio: string;
+  numeroTessera: string;
+  dataCessazione: string;
+  causaCessazione: string;
 }
 
 export interface ImportedRowPreview {
@@ -46,6 +67,13 @@ export interface ImportedRowPreview {
   cf: string;
   email: string;
   telefono: string;
+  numeroProgressivo?: number;
+  dataAmmissione?: string;
+  estremiDelibera?: string;
+  categoriaSocio?: string;
+  numeroTessera?: string;
+  dataCessazione?: string;
+  causaCessazione?: string;
   consenso24: ConsensoValue;
   consenso25: ConsensoValue;
   autorizzazioneImmagine: ImmagineValue;

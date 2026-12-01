@@ -9,6 +9,10 @@ import type {
 export const MAX_NAME_LENGTH = 80;
 export const MAX_EMAIL_LENGTH = 160;
 export const MAX_PHONE_LENGTH = 25;
+export const MAX_DELIBERA_LENGTH = 120;
+export const MAX_CATEGORY_LENGTH = 40;
+export const MAX_TESSERA_NUM_LENGTH = 40;
+export const MAX_DATE_STR_LENGTH = 20;
 export const CF_LENGTH = 16;
 
 export const CF_REGEX =
@@ -108,6 +112,12 @@ export function normalizeSocioForm(form: SocioFormState): SocioFormState {
     cf: form.cf.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, CF_LENGTH),
     email: form.email.trim().toLowerCase().slice(0, MAX_EMAIL_LENGTH),
     telefono: form.telefono.trim().slice(0, MAX_PHONE_LENGTH),
+    dataAmmissione: form.dataAmmissione.trim().slice(0, MAX_DATE_STR_LENGTH),
+    estremiDelibera: form.estremiDelibera.trim().slice(0, MAX_DELIBERA_LENGTH),
+    categoriaSocio: form.categoriaSocio.trim().slice(0, MAX_CATEGORY_LENGTH),
+    numeroTessera: form.numeroTessera.trim().slice(0, MAX_TESSERA_NUM_LENGTH),
+    dataCessazione: form.dataCessazione.trim().slice(0, MAX_DATE_STR_LENGTH),
+    causaCessazione: form.causaCessazione.trim().slice(0, MAX_DELIBERA_LENGTH),
   };
 }
 
@@ -238,6 +248,40 @@ export function parseExcelRows(rawData: Record<string, unknown>[]): ImportedRowP
       .trim()
       .slice(0, MAX_PHONE_LENGTH);
 
+    const rawProg = findColumnValue(row, [
+      'n. progressivo',
+      'numero progressivo',
+      'progressivo',
+      'n prog',
+    ]).trim();
+    const parsedProg = Number(rawProg);
+    const numeroProgressivo =
+      rawProg &&
+      Number.isInteger(parsedProg) &&
+      parsedProg >= 1 &&
+      parsedProg <= 1_000_000
+        ? parsedProg
+        : undefined;
+
+    const dataAmmissione = findColumnValue(row, ['data ammissione', 'ammissione'])
+      .trim()
+      .slice(0, MAX_DATE_STR_LENGTH);
+    const estremiDelibera = findColumnValue(row, ['estremi delibera', 'delibera', 'verbale'])
+      .trim()
+      .slice(0, MAX_DELIBERA_LENGTH);
+    const categoriaSocio = findColumnValue(row, ['categoria socio', 'categoria', 'qualifica'])
+      .trim()
+      .slice(0, MAX_CATEGORY_LENGTH);
+    const numeroTessera = findColumnValue(row, ['n. tessera', 'numero tessera', 'tessera'])
+      .trim()
+      .slice(0, MAX_TESSERA_NUM_LENGTH);
+    const dataCessazione = findColumnValue(row, ['data cessazione', 'cessazione'])
+      .trim()
+      .slice(0, MAX_DATE_STR_LENGTH);
+    const causaCessazione = findColumnValue(row, ['causa cessazione', 'motivo cessazione'])
+      .trim()
+      .slice(0, MAX_DELIBERA_LENGTH);
+
     const rawC24 = findColumnValue(row, ['consenso 2.4', 'consenso24', '2.4']);
     const rawC25 = findColumnValue(row, ['consenso 2.5', 'consenso25', '2.5']);
     const rawImg = findColumnValue(row, ['autorizzazione immagine', 'immagine', 'foto']);
@@ -267,6 +311,13 @@ export function parseExcelRows(rawData: Record<string, unknown>[]): ImportedRowP
       cf,
       email,
       telefono,
+      ...(numeroProgressivo !== undefined ? { numeroProgressivo } : {}),
+      ...(dataAmmissione ? { dataAmmissione } : {}),
+      ...(estremiDelibera ? { estremiDelibera } : {}),
+      ...(categoriaSocio ? { categoriaSocio } : {}),
+      ...(numeroTessera ? { numeroTessera } : {}),
+      ...(dataCessazione ? { dataCessazione } : {}),
+      ...(causaCessazione ? { causaCessazione } : {}),
       consenso24,
       consenso25,
       autorizzazioneImmagine,

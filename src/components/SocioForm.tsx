@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   addDoc,
@@ -8,14 +8,35 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { CheckCircle2, FileText, Loader2, LogIn, Pencil, X } from 'lucide-react';
+import {
+  Calendar,
+  CheckCircle2,
+  FileText,
+  Loader2,
+  LogIn,
+  Pencil,
+  RefreshCw,
+  X,
+} from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import type { AssociationSettings, Socio, SocioFormState } from '../types';
 import {
+  computeCodiceFiscale,
+  decodeCodiceFiscale,
+  formatComuneDisplay,
+  parseBirthDateItalian,
+  resolveComune,
+  searchComuni,
+} from '../utils/codiceFiscaleCodec';
+import { formatItalianDate, parseItalianDate } from '../utils/membershipExpiry';
+import {
   CF_LENGTH,
+  MAX_DATE_STR_LENGTH,
+  MAX_DELIBERA_LENGTH,
   MAX_EMAIL_LENGTH,
   MAX_NAME_LENGTH,
   MAX_PHONE_LENGTH,
+  MAX_TESSERA_NUM_LENGTH,
   normalizeSocioForm,
   validateCodiceFiscale,
   validateSocioForm,
@@ -46,7 +67,56 @@ const EMPTY_FORM: SocioFormState = {
   accettoStatuto: false,
   accettoPrivacy: false,
   data_registrazione: '',
+  tesseraFatta: false,
+  numeroProgressivo: '',
+  dataAmmissione: '',
+  estremiDelibera: '',
+  categoriaSocio: 'Ordinario',
+  numeroTessera: '',
+  dataCessazione: '',
+  causaCessazione: '',
 };
+
+function getLinkedGoogleEmail(user: User | null, isAdmin: boolean): string {
+  if (isAdmin || !user?.email) return '';
+  return user.email.trim().toLowerCase().slice(0, MAX_EMAIL_LENGTH);
+}
+
+function formatBirthDateAuto(raw: string, prev: string): string {
+  // Allow user to type e.g. "1/" or "01/8/" to pad single-digit day/month
+  if (raw.length > prev.length && raw.endsWith('/')) {
+    const parts = raw.slice(0, -1).split('/');
+    if (parts.length === 1 && /^\d{1,2}$/.test(parts[0])) {
+      return `${parts[0].padStart(2, '0')}/`;
+    }
+    if (
+      parts.length === 2 &&
+      /^\d{2}$/.test(parts[0]) &&
+      /^\d{1,2}$/.test(parts[1])
+    ) {
+      return `${parts[0]}/${parts[1].padStart(2, '0')}/`;
+    }
+  }
+
+  const digits = raw.replace(/\D/g, '').slice(0, 8);
+  if (digits.length <= 2) return digits;
+  if (digits.length <= 4) return `${digits.slice(0, 2)}/${digits.slice(2)}`;
+  return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4, 8)}`;
+}
+
+function toIsoBirthDate(italianDate: string): string {
+  const parsed = parseBirthDateItalian(italianDate);
+  if (!parsed) return '';
+  return `${parsed.year}-${String(parsed.month).padStart(2, '0')}-${String(
+    parsed.day
+  ).padStart(2, '0')}`;
+}
+
+function fromIsoBirthDate(isoDate: string): string {
+  const match = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return '';
+  return `${match[3]}/${match[2]}/${match[1]}`;
+}
 
 export function SocioForm({
   user,
@@ -59,11 +129,22 @@ export function SocioForm({
   onNotify,
   onSignIn,
 }: SocioFormProps) {
-  const [form, setForm] = useState<SocioFormState>(EMPTY_FORM);
+  const linkedGoogleEmail = getLinkedGoogleEmail(user, isAdmin);
+  const [form, setForm] = useState<SocioFormState>(() => ({
+    ...EMPTY_FORM,
+    email: linkedGoogleEmail,
+  }));
+  const prevLinkedEmailRef = useRef<string>(linkedGoogleEmail);
   const [errors, setErrors] = useState<ValidationErrors>({});
   const [cfTouched, setCfTouched] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const [birthDateInput, setBirthDateInput] = useState('');
+  const [genderInput, setGenderInput] = useState<'M' | 'F' | ''>('');
+  const [birthPlaceInput, setBirthPlaceInput] = useState('');
+  const [showComuneSuggestions, setShowComuneSuggestions] = useState(false);
+  const cfAutoComputedRef = useRef(false);
 
   const [editingFee, setEditingFee] = useState(false);
   const [draftYear, setDraftYear] = useState(
@@ -88,6 +169,69 @@ export function SocioForm({
       ? validateCodiceFiscale(cfCleaned)
       : null;
   const isCfValid = cfCleaned.length === CF_LENGTH && !validateCodiceFiscale(cfCleaned);
+  const decodedFromCf = useMemo(
+    () => (isCfValid ? decodeCodiceFiscale(cfCleaned) : null),
+    [isCfValid, cfCleaned]
+  );
+
+  const comuneSuggestions = useMemo(
+    () => searchComuni(birthPlaceInput, 10),
+    [birthPlaceInput]
+  );
+
+  const computedFromBirth = useMemo(() => {
+    if (
+      !form.cognome.trim() ||
+      !form.nome.trim() ||
+      !birthDateInput.trim() ||
+      !genderInput ||
+      !birthPlaceInput.trim()
+    ) {
+      return null;
+    }
+    const res = computeCodiceFiscale({
+      cognome: form.cognome,
+      nome: form.nome,
+      dataNascita: birthDateInput,
+      sesso: genderInput,
+      luogoNascita: birthPlaceInput,
+    });
+    return 'cf' in res ? res : null;
+  }, [form.cognome, form.nome, birthDateInput, genderInput, birthPlaceInput]);
+
+  const syncBirthFromCf = (rawCf: string) => {
+    const decoded = decodeCodiceFiscale(rawCf);
+    if (!decoded) return;
+    setBirthDateInput(decoded.dataNascita);
+    setGenderInput(decoded.sesso);
+    setBirthPlaceInput(decoded.luogoNascita);
+    setShowComuneSuggestions(false);
+  };
+
+  const tryComputeCfFromBirth = (
+    cognomeVal: string,
+    nomeVal: string,
+    dateVal: string,
+    sexVal: 'M' | 'F' | '',
+    placeVal: string,
+    onlyIfEmptyOrAuto = false
+  ) => {
+    if (onlyIfEmptyOrAuto && form.cf.trim() !== '' && !cfAutoComputedRef.current) {
+      return;
+    }
+    const res = computeCodiceFiscale({
+      cognome: cognomeVal,
+      nome: nomeVal,
+      dataNascita: dateVal,
+      sesso: sexVal,
+      luogoNascita: placeVal,
+    });
+    if ('cf' in res) {
+      cfAutoComputedRef.current = true;
+      setForm((f) => ({ ...f, cf: res.cf }));
+      setErrors((prev) => (prev.cf ? { ...prev, cf: undefined } : prev));
+    }
+  };
 
   useEffect(() => {
     if (editingSocio) {
@@ -103,17 +247,61 @@ export function SocioForm({
         accettoStatuto: Boolean(editingSocio.accettoStatuto),
         accettoPrivacy: Boolean(editingSocio.accettoPrivacy),
         data_registrazione: editingSocio.data_registrazione || '',
+        tesseraFatta: Boolean(editingSocio.tesseraFatta),
+        numeroProgressivo:
+          typeof editingSocio.numeroProgressivo === 'number'
+            ? String(editingSocio.numeroProgressivo)
+            : '',
+        dataAmmissione: editingSocio.dataAmmissione || '',
+        estremiDelibera: editingSocio.estremiDelibera || '',
+        categoriaSocio: editingSocio.categoriaSocio || 'Ordinario',
+        numeroTessera: editingSocio.numeroTessera || '',
+        dataCessazione: editingSocio.dataCessazione || '',
+        causaCessazione: editingSocio.causaCessazione || '',
       });
+      const decoded = decodeCodiceFiscale(editingSocio.cf || '');
+      setBirthDateInput(decoded?.dataNascita || editingSocio.dataNascita || '');
+      setGenderInput(decoded?.sesso || '');
+      setBirthPlaceInput(decoded?.luogoNascita || editingSocio.luogoNascita || '');
+      setShowComuneSuggestions(false);
+      cfAutoComputedRef.current = false;
       setErrors({});
       setCfTouched(false);
       setSubmitError(null);
     } else {
-      setForm(EMPTY_FORM);
+      setForm({
+        ...EMPTY_FORM,
+        email: linkedGoogleEmail,
+      });
+      setBirthDateInput('');
+      setGenderInput('');
+      setBirthPlaceInput('');
+      setShowComuneSuggestions(false);
+      cfAutoComputedRef.current = false;
       setErrors({});
       setCfTouched(false);
       setSubmitError(null);
     }
-  }, [editingSocio]);
+  }, [editingSocio]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const prevEmail = prevLinkedEmailRef.current;
+    prevLinkedEmailRef.current = linkedGoogleEmail;
+
+    if (editingSocio) return;
+
+    setForm((prev) => {
+      const currentEmail = prev.email.trim().toLowerCase();
+      if (linkedGoogleEmail) {
+        if (currentEmail === '' || currentEmail === prevEmail) {
+          return { ...prev, email: linkedGoogleEmail };
+        }
+      } else if (prevEmail && currentEmail === prevEmail) {
+        return { ...prev, email: '' };
+      }
+      return prev;
+    });
+  }, [linkedGoogleEmail, editingSocio]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -143,11 +331,37 @@ export function SocioForm({
     setIsSubmitting(true);
 
     const normalized = normalizeSocioForm(form);
-    const todayFormatted = new Date().toLocaleDateString('it-IT');
+    const todayFormatted = formatItalianDate(new Date());
+
+    let normalizedRegDate = editingSocio?.data_registrazione || todayFormatted;
+    if (editingSocio && isAdmin) {
+      const parsedReg = parseItalianDate(form.data_registrazione);
+      if (!parsedReg) {
+        setSubmitError(
+          'Inserisci una data di registrazione valida nel formato GG/MM/AAAA (es. 30/11/2026).'
+        );
+        setIsSubmitting(false);
+        return;
+      }
+      normalizedRegDate = formatItalianDate(parsedReg);
+    }
 
     try {
       if (editingSocio) {
         const docRef = doc(db, 'soci', editingSocio.id);
+        let parsedProg: number | undefined;
+        if (isAdmin && form.numeroProgressivo.trim()) {
+          const n = Number(form.numeroProgressivo.trim());
+          if (!Number.isInteger(n) || n < 1 || n > 1_000_000) {
+            setSubmitError(
+              'Il numero progressivo deve essere un numero intero positivo.'
+            );
+            setIsSubmitting(false);
+            return;
+          }
+          parsedProg = n;
+        }
+
         const updatePayload = {
           cognome: normalized.cognome,
           nome: normalized.nome,
@@ -159,10 +373,21 @@ export function SocioForm({
           autorizzazioneImmagine: normalized.autorizzazioneImmagine as
             | 'Autorizzo'
             | 'Non autorizzo',
-          data_registrazione:
-            normalized.data_registrazione ||
-            editingSocio.data_registrazione ||
-            todayFormatted,
+          data_registrazione: normalizedRegDate,
+          ...(isAdmin
+            ? {
+                tesseraFatta: form.tesseraFatta,
+                ...(parsedProg !== undefined
+                  ? { numeroProgressivo: parsedProg }
+                  : {}),
+                dataAmmissione: normalized.dataAmmissione,
+                estremiDelibera: normalized.estremiDelibera,
+                categoriaSocio: normalized.categoriaSocio || 'Ordinario',
+                numeroTessera: normalized.numeroTessera,
+                dataCessazione: normalized.dataCessazione,
+                causaCessazione: normalized.causaCessazione,
+              }
+            : {}),
           updatedAt: serverTimestamp(),
         };
 
@@ -177,7 +402,14 @@ export function SocioForm({
           ...updatePayload,
           updatedAt: editingSocio.updatedAt,
         };
-        setForm(EMPTY_FORM);
+        setForm({
+          ...EMPTY_FORM,
+          email: linkedGoogleEmail,
+        });
+        setBirthDateInput('');
+        setGenderInput('');
+        setBirthPlaceInput('');
+        cfAutoComputedRef.current = false;
         setCfTouched(false);
         onSaved(
           `Scheda di ${normalized.cognome} ${normalized.nome} aggiornata correttamente.`,
@@ -227,7 +459,14 @@ export function SocioForm({
           submittedByUid: user.uid,
         };
 
-        setForm(EMPTY_FORM);
+        setForm({
+          ...EMPTY_FORM,
+          email: linkedGoogleEmail,
+        });
+        setBirthDateInput('');
+        setGenderInput('');
+        setBirthPlaceInput('');
+        cfAutoComputedRef.current = false;
         setCfTouched(false);
         onSaved(
           `Tesseramento di ${normalized.cognome} ${normalized.nome} registrato.`,
@@ -502,9 +741,18 @@ export function SocioForm({
                 spellCheck={false}
                 maxLength={MAX_NAME_LENGTH}
                 value={form.cognome}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, cognome: e.target.value }))
-                }
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setForm((f) => ({ ...f, cognome: val }));
+                  tryComputeCfFromBirth(
+                    val,
+                    form.nome,
+                    birthDateInput,
+                    genderInput,
+                    birthPlaceInput,
+                    true
+                  );
+                }}
                 onBlur={() =>
                   setForm((f) => ({ ...f, cognome: f.cognome.trim().toUpperCase() }))
                 }
@@ -532,9 +780,18 @@ export function SocioForm({
                 spellCheck={false}
                 maxLength={MAX_NAME_LENGTH}
                 value={form.nome}
-                onChange={(e) =>
-                  setForm((f) => ({ ...f, nome: e.target.value }))
-                }
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setForm((f) => ({ ...f, nome: val }));
+                  tryComputeCfFromBirth(
+                    form.cognome,
+                    val,
+                    birthDateInput,
+                    genderInput,
+                    birthPlaceInput,
+                    true
+                  );
+                }}
                 onBlur={() =>
                   setForm((f) => ({ ...f, nome: f.nome.trim().toUpperCase() }))
                 }
@@ -577,17 +834,27 @@ export function SocioForm({
                 value={form.cf}
                 onBlur={() => {
                   setCfTouched(true);
-                  setForm((f) => ({
-                    ...f,
-                    cf: f.cf.trim().toUpperCase().replace(/[^A-Z0-9]/g, ''),
-                  }));
+                  const cleaned = form.cf
+                    .trim()
+                    .toUpperCase()
+                    .replace(/[^A-Z0-9]/g, '');
+                  setForm((f) => ({ ...f, cf: cleaned }));
+                  syncBirthFromCf(cleaned);
                 }}
                 onChange={(e) => {
                   const val = e.target.value;
+                  cfAutoComputedRef.current = false;
                   setForm((f) => ({ ...f, cf: val }));
                   setErrors((prev) =>
                     prev.cf ? { ...prev, cf: undefined } : prev
                   );
+                  const cleaned = val
+                    .trim()
+                    .toUpperCase()
+                    .replace(/[^A-Z0-9]/g, '');
+                  if (cleaned.length === CF_LENGTH) {
+                    syncBirthFromCf(cleaned);
+                  }
                 }}
                 placeholder="RSSMRA85M01D142I"
                 className={`w-full px-3.5 py-2.5 bg-[#0e1015] border rounded-lg text-sm font-mono uppercase text-zinc-100 placeholder:text-zinc-500 focus:outline-none transition-colors ${
@@ -607,7 +874,12 @@ export function SocioForm({
               {!errors.cf && !liveCfError && isCfValid && (
                 <p className="mt-1 text-xs text-emerald-400 flex items-center gap-1">
                   <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  Codice Fiscale valido
+                  <span>
+                    Codice Fiscale valido
+                    {decodedFromCf
+                      ? ` · ${decodedFromCf.dataNascita} · ${decodedFromCf.luogoNascita}`
+                      : ''}
+                  </span>
                 </p>
               )}
             </div>
@@ -635,25 +907,298 @@ export function SocioForm({
             </div>
           </div>
 
-          <div>
-            <label
-              htmlFor="email"
-              className="block text-xs font-medium text-zinc-300 mb-1.5"
-            >
-              Indirizzo e-mail (opzionale)
-            </label>
-            <input
-              id="email"
-              type="email"
-              maxLength={MAX_EMAIL_LENGTH}
-              value={form.email}
-              onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
-              placeholder="nome@esempio.it"
-              className="w-full px-3.5 py-2.5 bg-[#0e1015] border border-[#2d3240] rounded-lg text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500 transition-colors"
-            />
-            {errors.email && (
-              <p className="mt-1 text-xs text-red-400">{errors.email}</p>
+          <div className={`grid grid-cols-1 ${editingSocio && isAdmin ? 'sm:grid-cols-2' : ''} gap-4`}>
+            <div>
+              <label
+                htmlFor="email"
+                className="block text-xs font-medium text-zinc-300 mb-1.5"
+              >
+                {!isAdmin && linkedGoogleEmail
+                  ? 'Indirizzo e-mail (collegato a Google)'
+                  : 'Indirizzo e-mail (opzionale)'}
+              </label>
+              <input
+                id="email"
+                type="email"
+                maxLength={MAX_EMAIL_LENGTH}
+                value={form.email}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setForm((f) => ({ ...f, email: val }));
+                  setErrors((prev) =>
+                    prev.email ? { ...prev, email: undefined } : prev
+                  );
+                }}
+                placeholder="nome@esempio.it"
+                className="w-full px-3.5 py-2.5 bg-[#0e1015] border border-[#2d3240] rounded-lg text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500 transition-colors"
+              />
+              {errors.email && (
+                <p className="mt-1 text-xs text-red-400">{errors.email}</p>
+              )}
+              {!errors.email && !isAdmin && linkedGoogleEmail && (
+                form.email.trim().toLowerCase() === linkedGoogleEmail ? (
+                  <p className="mt-1.5 text-xs text-emerald-400 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Collegata all&apos;account Google ({linkedGoogleEmail})</span>
+                  </p>
+                ) : (
+                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+                    <span>
+                      Usa l&apos;email Google per collegare la tessera al tuo profilo.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setForm((f) => ({ ...f, email: linkedGoogleEmail }));
+                        setErrors((prev) =>
+                          prev.email ? { ...prev, email: undefined } : prev
+                        );
+                      }}
+                      className="text-amber-400 hover:text-amber-300 font-medium underline underline-offset-2 cursor-pointer"
+                    >
+                      Usa email Google ({linkedGoogleEmail})
+                    </button>
+                  </div>
+                )
+              )}
+              {!errors.email && !isAdmin && !user && (
+                <p className="mt-1.5 text-xs text-zinc-500">
+                  Accedendo con Google, questo campo viene collegato automaticamente alla tua email.
+                </p>
+              )}
+            </div>
+
+            {editingSocio && isAdmin && (
+              <div>
+                <label
+                  htmlFor="data_registrazione"
+                  className="block text-xs font-medium text-zinc-300 mb-1.5"
+                >
+                  Data registrazione / rinnovo (GG/MM/AAAA)
+                </label>
+                <input
+                  id="data_registrazione"
+                  type="text"
+                  maxLength={MAX_DATE_STR_LENGTH}
+                  value={form.data_registrazione}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, data_registrazione: e.target.value }))
+                  }
+                  placeholder="30/11/2026"
+                  className="w-full px-3.5 py-2.5 bg-[#0e1015] border border-[#2d3240] rounded-lg text-sm font-mono tabular-nums text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500 transition-colors"
+                />
+              </div>
             )}
+          </div>
+
+          {/* Bidirectional Birth Data <-> Codice Fiscale Helper */}
+          <div className="bg-[#0e1015] border border-[#272b36] rounded-lg p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-medium text-zinc-200">
+                  Data e Luogo di nascita (sincronizzati con Codice Fiscale)
+                </div>
+                <p className="text-[11px] text-zinc-400 mt-0.5">
+                  Inserisci il Codice Fiscale per recuperarli in automatico, oppure compila questi campi per calcolare il Codice Fiscale.
+                </p>
+              </div>
+              {computedFromBirth &&
+                cfCleaned &&
+                computedFromBirth.cf !== cfCleaned && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      cfAutoComputedRef.current = true;
+                      setForm((f) => ({ ...f, cf: computedFromBirth.cf }));
+                      setErrors((prev) =>
+                        prev.cf ? { ...prev, cf: undefined } : prev
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold rounded transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    Aggiorna CF ({computedFromBirth.cf})
+                  </button>
+                )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+              <div className="sm:col-span-4">
+                <label
+                  htmlFor="birthDateInput"
+                  className="block text-xs font-medium text-zinc-300 mb-1"
+                >
+                  Data di nascita
+                </label>
+                <div className="relative">
+                  <input
+                    id="birthDateInput"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="bday"
+                    maxLength={10}
+                    value={birthDateInput}
+                    onChange={(e) => {
+                      const formatted = formatBirthDateAuto(
+                        e.target.value,
+                        birthDateInput
+                      );
+                      setBirthDateInput(formatted);
+                      tryComputeCfFromBirth(
+                        form.cognome,
+                        form.nome,
+                        formatted,
+                        genderInput,
+                        birthPlaceInput
+                      );
+                    }}
+                    placeholder="GGMMAAAA (es. 01081985)"
+                    className={`w-full pl-3 pr-10 py-2 bg-[#171a21] border rounded-lg text-sm font-mono tabular-nums text-zinc-100 placeholder:text-zinc-500 focus:outline-none transition-colors ${
+                      birthDateInput.replace(/\D/g, '').length === 8 &&
+                      !parseBirthDateItalian(birthDateInput)
+                        ? 'border-red-500/70 focus:border-red-400'
+                        : 'border-[#2d3240] focus:border-amber-500'
+                    }`}
+                  />
+                  <div
+                    title="Scegli dal calendario"
+                    className="absolute inset-y-0 right-0 w-9 flex items-center justify-center text-zinc-400 hover:text-amber-400 transition-colors"
+                  >
+                    <Calendar className="w-4 h-4 pointer-events-none" />
+                    <input
+                      type="date"
+                      aria-label="Scegli data di nascita dal calendario"
+                      min="1900-01-01"
+                      max={new Date().toISOString().slice(0, 10)}
+                      value={toIsoBirthDate(birthDateInput)}
+                      onChange={(e) => {
+                        const it = fromIsoBirthDate(e.target.value);
+                        if (!it) return;
+                        setBirthDateInput(it);
+                        tryComputeCfFromBirth(
+                          form.cognome,
+                          form.nome,
+                          it,
+                          genderInput,
+                          birthPlaceInput
+                        );
+                      }}
+                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer [color-scheme:dark]"
+                    />
+                  </div>
+                </div>
+                {birthDateInput.replace(/\D/g, '').length === 8 &&
+                  !parseBirthDateItalian(birthDateInput) && (
+                    <p className="mt-1 text-[11px] text-red-400">
+                      Data non valida (es. 01/08/1985)
+                    </p>
+                  )}
+              </div>
+
+              <div className="sm:col-span-2">
+                <span className="block text-xs font-medium text-zinc-300 mb-1">
+                  Sesso
+                </span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(['M', 'F'] as const).map((sex) => (
+                    <button
+                      key={sex}
+                      type="button"
+                      aria-pressed={genderInput === sex}
+                      onClick={() => {
+                        setGenderInput(sex);
+                        tryComputeCfFromBirth(
+                          form.cognome,
+                          form.nome,
+                          birthDateInput,
+                          sex,
+                          birthPlaceInput
+                        );
+                      }}
+                      className={`py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                        genderInput === sex
+                          ? 'bg-amber-500 border-amber-500 text-zinc-950'
+                          : 'bg-[#171a21] border-[#2d3240] text-zinc-300 hover:border-zinc-500'
+                      }`}
+                    >
+                      {sex}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="sm:col-span-6 relative">
+                <label
+                  htmlFor="birthPlaceInput"
+                  className="block text-xs font-medium text-zinc-300 mb-1"
+                >
+                  Luogo di nascita (Comune o Stato Estero)
+                </label>
+                <input
+                  id="birthPlaceInput"
+                  type="text"
+                  autoComplete="off"
+                  value={birthPlaceInput}
+                  onFocus={() => setShowComuneSuggestions(true)}
+                  onBlur={() => {
+                    setTimeout(() => setShowComuneSuggestions(false), 120);
+                  }}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setBirthPlaceInput(val);
+                    setShowComuneSuggestions(true);
+                    if (resolveComune(val)) {
+                      tryComputeCfFromBirth(
+                        form.cognome,
+                        form.nome,
+                        birthDateInput,
+                        genderInput,
+                        val
+                      );
+                    }
+                  }}
+                  placeholder="Es. Crema (CR) o Stato Estero"
+                  className="w-full px-3 py-2 bg-[#171a21] border border-[#2d3240] rounded-lg text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500 transition-colors"
+                />
+
+                {showComuneSuggestions && comuneSuggestions.length > 0 && (
+                  <ul
+                    role="listbox"
+                    aria-label="Suggerimenti comuni e stati esteri"
+                    className="absolute z-30 left-0 right-0 mt-1 max-h-52 overflow-y-auto bg-[#171a21] border border-[#2d3240] rounded-lg shadow-xl divide-y divide-[#272b36]"
+                  >
+                    {comuneSuggestions.map((item) => {
+                      const display = formatComuneDisplay(item);
+                      return (
+                        <li key={`${item.cc}-${item.prov}-${item.nome}`}>
+                          <button
+                            type="button"
+                            onMouseDown={(ev) => {
+                              ev.preventDefault();
+                              setBirthPlaceInput(display);
+                              setShowComuneSuggestions(false);
+                              tryComputeCfFromBirth(
+                                form.cognome,
+                                form.nome,
+                                birthDateInput,
+                                genderInput,
+                                display
+                              );
+                            }}
+                            className="w-full px-3 py-2 text-left text-xs text-zinc-200 hover:bg-zinc-800 flex items-center justify-between gap-2 cursor-pointer"
+                          >
+                            <span className="truncate">{display}</span>
+                            <span className="font-mono text-[11px] text-zinc-500 shrink-0">
+                              {item.cc}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            </div>
           </div>
 
           {/* Explicit non-preselected GDPR consent controls separated by hairlines */}
@@ -809,6 +1354,214 @@ export function SocioForm({
               )}
             </div>
           </div>
+
+          {editingSocio && isAdmin && (
+            <div className="pt-5 border-t border-[#272b36] space-y-5">
+              <label className="inline-flex items-start gap-3 py-1 cursor-pointer text-sm text-zinc-200">
+                <input
+                  type="checkbox"
+                  checked={form.tesseraFatta}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, tesseraFatta: e.target.checked }))
+                  }
+                  className="mt-0.5 accent-amber-500 w-4 h-4 shrink-0"
+                />
+                <span>
+                  <span className="font-medium text-zinc-100">Tessera fatta</span>
+                  <span className="block text-xs text-zinc-400 mt-0.5">
+                    Segna la tessera fisica/ACSI come emessa e pronta per il socio.
+                  </span>
+                </span>
+              </label>
+
+              <div className="bg-[#0e1015] border border-[#272b36] rounded-lg p-4 space-y-4">
+                <div>
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-amber-400">
+                    Dati Libro Soci APS (RUNTS)
+                  </h3>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    Campi riservati all&apos;Organo di Amministrazione per ammissione,
+                    delibera e cessazione storica.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label
+                      htmlFor="numeroProgressivo"
+                      className="block text-xs font-medium text-zinc-300 mb-1"
+                    >
+                      N. Progressivo
+                    </label>
+                    <input
+                      id="numeroProgressivo"
+                      type="number"
+                      min={1}
+                      max={1000000}
+                      value={form.numeroProgressivo}
+                      onChange={(e) =>
+                        setForm((f) => ({
+                          ...f,
+                          numeroProgressivo: e.target.value,
+                        }))
+                      }
+                      placeholder="1"
+                      className="w-full px-3 py-2 bg-[#171a21] border border-[#2d3240] rounded-lg text-sm font-mono tabular-nums text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="categoriaSocio"
+                      className="block text-xs font-medium text-zinc-300 mb-1"
+                    >
+                      Categoria socio
+                    </label>
+                    <select
+                      id="categoriaSocio"
+                      value={form.categoriaSocio}
+                      onChange={(e) =>
+                        setForm((f) => ({
+                          ...f,
+                          categoriaSocio: e.target.value,
+                        }))
+                      }
+                      className="w-full px-3 py-2 bg-[#171a21] border border-[#2d3240] rounded-lg text-sm text-zinc-100 focus:outline-none focus:border-amber-500"
+                    >
+                      <option value="Ordinario">Ordinario</option>
+                      <option value="Fondatore">Fondatore</option>
+                      <option value="Sostenitore">Sostenitore</option>
+                      <option value="Volontario">Volontario</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="numeroTessera"
+                      className="block text-xs font-medium text-zinc-300 mb-1"
+                    >
+                      Numero tessera
+                    </label>
+                    <input
+                      id="numeroTessera"
+                      type="text"
+                      maxLength={MAX_TESSERA_NUM_LENGTH}
+                      value={form.numeroTessera}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, numeroTessera: e.target.value }))
+                      }
+                      placeholder="ACSI-2026-001"
+                      className="w-full px-3 py-2 bg-[#171a21] border border-[#2d3240] rounded-lg text-sm font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label
+                      htmlFor="dataAmmissione"
+                      className="block text-xs font-medium text-zinc-300 mb-1"
+                    >
+                      Data ammissione (GG/MM/AAAA)
+                    </label>
+                    <input
+                      id="dataAmmissione"
+                      type="text"
+                      maxLength={MAX_DATE_STR_LENGTH}
+                      value={form.dataAmmissione}
+                      onChange={(e) =>
+                        setForm((f) => ({
+                          ...f,
+                          dataAmmissione: e.target.value,
+                        }))
+                      }
+                      placeholder="30/11/2026"
+                      className="w-full px-3 py-2 bg-[#171a21] border border-[#2d3240] rounded-lg text-sm font-mono tabular-nums text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="estremiDelibera"
+                      className="block text-xs font-medium text-zinc-300 mb-1"
+                    >
+                      Estremi delibera ammissione
+                    </label>
+                    <input
+                      id="estremiDelibera"
+                      type="text"
+                      maxLength={MAX_DELIBERA_LENGTH}
+                      value={form.estremiDelibera}
+                      onChange={(e) =>
+                        setForm((f) => ({
+                          ...f,
+                          estremiDelibera: e.target.value,
+                        }))
+                      }
+                      placeholder="Verbale CD n. 4 del 30/11/2026"
+                      className="w-full px-3 py-2 bg-[#171a21] border border-[#2d3240] rounded-lg text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#272b36]">
+                  <div>
+                    <label
+                      htmlFor="dataCessazione"
+                      className="block text-xs font-medium text-zinc-300 mb-1"
+                    >
+                      Data cessazione (storico)
+                    </label>
+                    <input
+                      id="dataCessazione"
+                      type="text"
+                      maxLength={MAX_DATE_STR_LENGTH}
+                      value={form.dataCessazione}
+                      onChange={(e) =>
+                        setForm((f) => ({
+                          ...f,
+                          dataCessazione: e.target.value,
+                        }))
+                      }
+                      placeholder="GG/MM/AAAA (vuoto se attivo)"
+                      className="w-full px-3 py-2 bg-[#171a21] border border-[#2d3240] rounded-lg text-sm font-mono tabular-nums text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="causaCessazione"
+                      className="block text-xs font-medium text-zinc-300 mb-1"
+                    >
+                      Causa cessazione
+                    </label>
+                    <input
+                      id="causaCessazione"
+                      type="text"
+                      list="cause-cessazione-list"
+                      maxLength={MAX_DELIBERA_LENGTH}
+                      value={form.causaCessazione}
+                      onChange={(e) =>
+                        setForm((f) => ({
+                          ...f,
+                          causaCessazione: e.target.value,
+                        }))
+                      }
+                      placeholder="Es. Dimissioni volontarie"
+                      className="w-full px-3 py-2 bg-[#171a21] border border-[#2d3240] rounded-lg text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
+                    />
+                    <datalist id="cause-cessazione-list">
+                      <option value="Dimissioni volontarie" />
+                      <option value="Mancato rinnovo quota" />
+                      <option value="Decadenza per morosità" />
+                      <option value="Esclusione deliberata da CD/Assemblea" />
+                      <option value="Decesso" />
+                    </datalist>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           {submitError && (
             <div

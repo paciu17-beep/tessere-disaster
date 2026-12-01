@@ -1,0 +1,883 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
+import jsQR from 'jsqr';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import QRCode from 'qrcode';
+import {
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Crop,
+  FileUp,
+  Loader2,
+  QrCode,
+  ScanSearch,
+  Trash2,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import { db, handleFirestoreError, OperationType } from '../firebase';
+import type { Socio } from '../types';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+interface AdminQrPdfModalProps {
+  socio: Socio;
+  cachedPdfFile: File | null;
+  onCachePdfFile: (file: File | null) => void;
+  onClose: () => void;
+  onUpdated: (
+    updatedFields: Pick<Socio, 'tesseraQrImage' | 'tesseraQrText'>
+  ) => void;
+  onNotify: (message: string) => void;
+}
+
+interface NormalizedRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+interface ExtractedQrPreview {
+  croppedDataUrl: string;
+  regeneratedDataUrl: string | null;
+  decodedText: string;
+  useRegenerated: boolean;
+}
+
+const MAX_QR_DATA_URL_LENGTH = 195_000;
+
+function fitDataUrlWithinLimit(canvas: HTMLCanvasElement): string {
+  const pngUrl = canvas.toDataURL('image/png');
+  if (pngUrl.length <= MAX_QR_DATA_URL_LENGTH) {
+    return pngUrl;
+  }
+
+  const smallCanvas = document.createElement('canvas');
+  smallCanvas.width = 220;
+  smallCanvas.height = 220;
+  const sCtx = smallCanvas.getContext('2d');
+  if (sCtx) {
+    sCtx.fillStyle = '#ffffff';
+    sCtx.fillRect(0, 0, 220, 220);
+    sCtx.drawImage(canvas, 0, 0, 220, 220);
+    const smallPng = smallCanvas.toDataURL('image/png');
+    if (smallPng.length <= MAX_QR_DATA_URL_LENGTH) {
+      return smallPng;
+    }
+    return smallCanvas.toDataURL('image/jpeg', 0.9);
+  }
+
+  return canvas.toDataURL('image/jpeg', 0.9);
+}
+
+function tryDecodeQrFromCanvas(canvas: HTMLCanvasElement): string | null {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  const { width, height } = canvas;
+  if (width === 0 || height === 0) return null;
+
+  const imgData = ctx.getImageData(0, 0, width, height);
+  const direct = jsQR(imgData.data, width, height, {
+    inversionAttempts: 'attemptBoth',
+  });
+  if (direct?.data) {
+    return direct.data;
+  }
+
+  // Fallback high-contrast binarized pass for faded/anti-aliased PDF scans
+  const binarized = new Uint8ClampedArray(imgData.data.length);
+  for (let i = 0; i < imgData.data.length; i += 4) {
+    const lum =
+      0.299 * imgData.data[i] +
+      0.587 * imgData.data[i + 1] +
+      0.114 * imgData.data[i + 2];
+    const v = lum < 145 ? 0 : 255;
+    binarized[i] = v;
+    binarized[i + 1] = v;
+    binarized[i + 2] = v;
+    binarized[i + 3] = 255;
+  }
+  const highContrast = jsQR(binarized, width, height, {
+    inversionAttempts: 'attemptBoth',
+  });
+  return highContrast?.data ?? null;
+}
+
+export function AdminQrPdfModal({
+  socio,
+  cachedPdfFile,
+  onCachePdfFile,
+  onClose,
+  onUpdated,
+  onNotify,
+}: AdminQrPdfModalProps) {
+  const pdfInputRef = useRef<HTMLInputElement | null>(null);
+  const pageCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
+  const pdfLoadingTaskRef = useRef<pdfjsLib.PDFDocumentLoadingTask | null>(
+    null
+  );
+  const renderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
+
+  const [pdfFileName, setPdfFileName] = useState<string>('');
+  const [numPages, setNumPages] = useState<number>(0);
+  const [pageNumber, setPageNumber] = useState<number>(1);
+  const [pageInput, setPageInput] = useState<string>('1');
+  const [zoom, setZoom] = useState<number>(1);
+  const [loadingPdf, setLoadingPdf] = useState<boolean>(false);
+  const [renderingPage, setRenderingPage] = useState<boolean>(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+
+  const [selection, setSelection] = useState<NormalizedRect | null>(null);
+  const [dragOrigin, setDragOrigin] = useState<{ x: number; y: number } | null>(
+    null
+  );
+  const [preview, setPreview] = useState<ExtractedQrPreview | null>(null);
+  const [saving, setSaving] = useState<boolean>(false);
+
+  const loadPdfFromFile = useCallback(async (file: File) => {
+    setPdfError(null);
+    setLoadingPdf(true);
+    setSelection(null);
+    setPreview(null);
+
+    try {
+      renderTaskRef.current?.cancel();
+    } catch {
+      // Ignore cancel error
+    }
+    if (pdfLoadingTaskRef.current) {
+      try {
+        await pdfLoadingTaskRef.current.destroy();
+      } catch {
+        // Ignore cleanup error
+      }
+      pdfLoadingTaskRef.current = null;
+    }
+    pdfDocRef.current = null;
+
+    try {
+      const buffer = await file.arrayBuffer();
+      const docTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
+      pdfLoadingTaskRef.current = docTask;
+      const loadedDoc = await docTask.promise;
+      pdfDocRef.current = loadedDoc;
+      setPdfFileName(file.name);
+      setNumPages(loadedDoc.numPages);
+      setPageNumber(1);
+      setPageInput('1');
+    } catch {
+      setPdfError(
+        'Impossibile leggere il file PDF selezionato. Assicurati che sia un PDF valido e non protetto da password.'
+      );
+      setNumPages(0);
+      setPdfFileName('');
+    } finally {
+      setLoadingPdf(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (cachedPdfFile) {
+      void loadPdfFromFile(cachedPdfFile);
+    }
+    return () => {
+      try {
+        renderTaskRef.current?.cancel();
+      } catch {
+        // Ignore
+      }
+      if (pdfLoadingTaskRef.current) {
+        void pdfLoadingTaskRef.current.destroy();
+        pdfLoadingTaskRef.current = null;
+      }
+      pdfDocRef.current = null;
+    };
+  }, [cachedPdfFile, loadPdfFromFile]);
+
+  const renderCurrentPage = useCallback(async () => {
+    const pdfDoc = pdfDocRef.current;
+    const canvas = pageCanvasRef.current;
+    if (!pdfDoc || !canvas || pageNumber < 1 || pageNumber > numPages) return;
+
+    try {
+      renderTaskRef.current?.cancel();
+    } catch {
+      // Ignore
+    }
+
+    setRenderingPage(true);
+    setPdfError(null);
+    try {
+      const page = await pdfDoc.getPage(pageNumber);
+      const baseViewport = page.getViewport({ scale: 1 });
+      const targetWidth = 860 * zoom;
+      const scale = Math.min(3.5, Math.max(1.4, targetWidth / baseViewport.width));
+      const viewport = page.getViewport({ scale });
+
+      canvas.width = Math.floor(viewport.width);
+      canvas.height = Math.floor(viewport.height);
+
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const task = page.render({
+        canvasContext: ctx,
+        canvas,
+        viewport,
+      });
+      renderTaskRef.current = task;
+      await task.promise;
+    } catch (err) {
+      if (
+        typeof err === 'object' &&
+        err !== null &&
+        'name' in err &&
+        (err as { name?: string }).name === 'RenderingCancelledException'
+      ) {
+        return;
+      }
+      setPdfError('Errore durante il rendering della pagina PDF.');
+    } finally {
+      setRenderingPage(false);
+    }
+  }, [numPages, pageNumber, zoom]);
+
+  useEffect(() => {
+    if (numPages > 0) {
+      void renderCurrentPage();
+    }
+  }, [numPages, renderCurrentPage]);
+
+  const extractSelectionFromCanvas = useCallback(async (rect: NormalizedRect) => {
+    const canvas = pageCanvasRef.current;
+    if (!canvas) return;
+
+    const sx = Math.max(0, Math.floor(rect.x * canvas.width));
+    const sy = Math.max(0, Math.floor(rect.y * canvas.height));
+    const sw = Math.min(canvas.width - sx, Math.ceil(rect.w * canvas.width));
+    const sh = Math.min(canvas.height - sy, Math.ceil(rect.h * canvas.height));
+
+    if (sw < 12 || sh < 12) return;
+
+    // Create padded square crop canvas (280x280 with 12px white margin)
+    const targetSize = 280;
+    const innerSize = 256;
+    const cropCanvas = document.createElement('canvas');
+    cropCanvas.width = targetSize;
+    cropCanvas.height = targetSize;
+    const ctx = cropCanvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, targetSize, targetSize);
+
+    const fitScale = Math.min(innerSize / sw, innerSize / sh);
+    const drawW = sw * fitScale;
+    const drawH = sh * fitScale;
+    const offsetX = (targetSize - drawW) / 2;
+    const offsetY = (targetSize - drawH) / 2;
+    ctx.drawImage(canvas, sx, sy, sw, sh, offsetX, offsetY, drawW, drawH);
+
+    // Also decode directly from native crop resolution for maximum accuracy
+    const rawCropCanvas = document.createElement('canvas');
+    rawCropCanvas.width = sw;
+    rawCropCanvas.height = sh;
+    const rawCtx = rawCropCanvas.getContext('2d');
+    if (rawCtx) {
+      rawCtx.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+    }
+
+    const decoded =
+      tryDecodeQrFromCanvas(rawCropCanvas) || tryDecodeQrFromCanvas(cropCanvas);
+
+    const croppedDataUrl = fitDataUrlWithinLimit(cropCanvas);
+    let regeneratedDataUrl: string | null = null;
+    if (decoded) {
+      try {
+        regeneratedDataUrl = await QRCode.toDataURL(decoded, {
+          width: 280,
+          margin: 1,
+          errorCorrectionLevel: 'M',
+          color: { dark: '#09090b', light: '#ffffff' },
+        });
+      } catch {
+        regeneratedDataUrl = null;
+      }
+    }
+
+    setPreview({
+      croppedDataUrl,
+      regeneratedDataUrl,
+      decodedText: decoded || '',
+      useRegenerated: Boolean(regeneratedDataUrl),
+    });
+  }, []);
+
+  const handleAutoDetectOnPage = async () => {
+    const canvas = pageCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    setPdfError(null);
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const found = jsQR(imgData.data, canvas.width, canvas.height, {
+      inversionAttempts: 'attemptBoth',
+    });
+
+    if (!found) {
+      setPdfError(
+        'Nessun QR Code rilevato automaticamente su questa pagina. Trascina un riquadro direttamente intorno al QR Code desiderato.'
+      );
+      return;
+    }
+
+    const pts = [
+      found.location.topLeftCorner,
+      found.location.topRightCorner,
+      found.location.bottomLeftCorner,
+      found.location.bottomRightCorner,
+    ];
+    const minX = Math.min(...pts.map((p) => p.x));
+    const maxX = Math.max(...pts.map((p) => p.x));
+    const minY = Math.min(...pts.map((p) => p.y));
+    const maxY = Math.max(...pts.map((p) => p.y));
+
+    const padX = Math.max(12, (maxX - minX) * 0.12);
+    const padY = Math.max(12, (maxY - minY) * 0.12);
+
+    const x = Math.max(0, (minX - padX) / canvas.width);
+    const y = Math.max(0, (minY - padY) / canvas.height);
+    const right = Math.min(1, (maxX + padX) / canvas.width);
+    const bottom = Math.min(1, (maxY + padY) / canvas.height);
+
+    const rect: NormalizedRect = {
+      x,
+      y,
+      w: Math.max(0.02, right - x),
+      h: Math.max(0.02, bottom - y),
+    };
+    setSelection(rect);
+    await extractSelectionFromCanvas(rect);
+  };
+
+  const getRelativePoint = (
+    e: React.PointerEvent<HTMLDivElement>
+  ): { x: number; y: number } | null => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return {
+      x: Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)),
+      y: Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height)),
+    };
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (renderingPage || loadingPdf) return;
+    const pt = getRelativePoint(e);
+    if (!pt) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragOrigin(pt);
+    setSelection({ x: pt.x, y: pt.y, w: 0, h: 0 });
+    setPdfError(null);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragOrigin) return;
+    const pt = getRelativePoint(e);
+    if (!pt) return;
+    setSelection({
+      x: Math.min(dragOrigin.x, pt.x),
+      y: Math.min(dragOrigin.y, pt.y),
+      w: Math.abs(pt.x - dragOrigin.x),
+      h: Math.abs(pt.y - dragOrigin.y),
+    });
+  };
+
+  const handlePointerUp = async (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragOrigin) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    const pt = getRelativePoint(e);
+    const finalRect: NormalizedRect | null = pt
+      ? {
+          x: Math.min(dragOrigin.x, pt.x),
+          y: Math.min(dragOrigin.y, pt.y),
+          w: Math.abs(pt.x - dragOrigin.x),
+          h: Math.abs(pt.y - dragOrigin.y),
+        }
+      : selection;
+
+    setDragOrigin(null);
+
+    if (!finalRect || !pageCanvasRef.current) {
+      setSelection(null);
+      return;
+    }
+
+    const pxW = finalRect.w * pageCanvasRef.current.width;
+    const pxH = finalRect.h * pageCanvasRef.current.height;
+    if (pxW < 14 || pxH < 14) {
+      setSelection(null);
+      setPdfError(
+        'Selezione troppo piccola: tieni premuto e trascina un riquadro intorno al QR Code.'
+      );
+      return;
+    }
+
+    setSelection(finalRect);
+    await extractSelectionFromCanvas(finalRect);
+  };
+
+  const goToPage = (targetPage: number) => {
+    if (numPages <= 0) return;
+    const clamped = Math.min(numPages, Math.max(1, targetPage));
+    setPageNumber(clamped);
+    setPageInput(String(clamped));
+    setSelection(null);
+  };
+
+  const handlePdfInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    onCachePdfFile(file);
+    void loadPdfFromFile(file);
+  };
+
+  const activePreviewUrl = preview
+    ? preview.useRegenerated && preview.regeneratedDataUrl
+      ? preview.regeneratedDataUrl
+      : preview.croppedDataUrl
+    : null;
+
+  const handleSaveQrToMember = async () => {
+    if (!activePreviewUrl || saving) return;
+    setPdfError(null);
+    setSaving(true);
+    try {
+      const qrTextTrimmed = (preview?.decodedText || '').trim().slice(0, 1000);
+      try {
+        await updateDoc(doc(db, 'soci', socio.id), {
+          tesseraQrImage: activePreviewUrl,
+          tesseraQrText: qrTextTrimmed,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `soci/${socio.id}`);
+      }
+
+      onUpdated({
+        tesseraQrImage: activePreviewUrl,
+        tesseraQrText: qrTextTrimmed,
+      });
+      onNotify(
+        `QR Code aggiornato sulla tessera di ${socio.cognome} ${socio.nome}.`
+      );
+      onClose();
+    } catch (err) {
+      setPdfError(
+        err instanceof Error
+          ? err.message
+          : 'Errore durante il salvataggio del QR Code sulla tessera.'
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleClearQrFromMember = async () => {
+    if (saving || !socio.tesseraQrImage) return;
+    setPdfError(null);
+    setSaving(true);
+    try {
+      try {
+        await updateDoc(doc(db, 'soci', socio.id), {
+          tesseraQrImage: '',
+          tesseraQrText: '',
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `soci/${socio.id}`);
+      }
+      onUpdated({
+        tesseraQrImage: '',
+        tesseraQrText: '',
+      });
+      onNotify(`QR Code rimosso dalla tessera di ${socio.cognome} ${socio.nome}.`);
+      onClose();
+    } catch (err) {
+      setPdfError(
+        err instanceof Error
+          ? err.message
+          : 'Errore durante la rimozione del QR Code.'
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-3 sm:p-4"
+    >
+      <div className="max-w-4xl w-full bg-[#171a21] border border-[#272b36] rounded-xl overflow-hidden flex flex-col max-h-[92vh]">
+        {/* Header */}
+        <div className="px-4 sm:px-6 py-4 border-b border-[#272b36] flex items-start justify-between gap-4">
+          <div>
+            <h2 className="text-base sm:text-lg font-semibold text-zinc-100">
+              Aggiorna QR Code Tessera da PDF
+            </h2>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              {socio.cognome} {socio.nome} ·{' '}
+              <span className="font-mono text-zinc-300">{socio.cf}</span>
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            aria-label="Chiudi finestra QR PDF"
+            className="text-zinc-400 hover:text-white p-1 cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="overflow-y-auto flex-1 p-4 sm:p-6 space-y-4">
+          {/* Current assigned QR status */}
+          <div className="bg-[#0e1015] border border-[#272b36] rounded-lg p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              {socio.tesseraQrImage ? (
+                <img
+                  src={socio.tesseraQrImage}
+                  alt={`QR Code attuale ${socio.cognome} ${socio.nome}`}
+                  className="w-12 h-12 rounded bg-white p-1 object-contain shrink-0"
+                />
+              ) : (
+                <div className="w-12 h-12 rounded bg-[#171a21] border border-[#272b36] flex items-center justify-center shrink-0">
+                  <QrCode className="w-5 h-5 text-zinc-500" />
+                </div>
+              )}
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-zinc-200 flex items-center gap-1.5">
+                  {socio.tesseraQrImage ? (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span>QR Code attualmente assegnato alla tessera</span>
+                    </>
+                  ) : (
+                    <span>Nessun QR Code ancora assegnato alla tessera</span>
+                  )}
+                </div>
+                <p className="text-xs text-zinc-400 truncate mt-0.5">
+                  {socio.tesseraQrText
+                    ? `Contenuto: ${socio.tesseraQrText}`
+                    : 'Carica un file PDF, scegli la pagina e seleziona il QR Code per aggiornare la tessera del socio.'}
+                </p>
+              </div>
+            </div>
+
+            {socio.tesseraQrImage && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleClearQrFromMember()}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-300 hover:text-red-200 bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 rounded-md transition-colors cursor-pointer shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Rimuovi QR
+              </button>
+            )}
+          </div>
+
+          {/* PDF Controls */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 bg-[#13161c] border border-[#272b36] rounded-lg p-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={loadingPdf}
+                onClick={() => pdfInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <FileUp className="w-3.5 h-3.5" />
+                {pdfFileName ? 'Cambia file PDF' : 'Seleziona file PDF'}
+              </button>
+              <input
+                ref={pdfInputRef}
+                type="file"
+                accept="application/pdf,.pdf"
+                onChange={handlePdfInputChange}
+                className="hidden"
+              />
+              {pdfFileName && (
+                <span className="text-xs text-zinc-300 truncate max-w-[200px] sm:max-w-[260px]">
+                  {pdfFileName}
+                </span>
+              )}
+            </div>
+
+            {numPages > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-1 bg-[#0e1015] border border-[#2d3240] rounded-md px-1.5 py-1">
+                  <button
+                    type="button"
+                    disabled={pageNumber <= 1 || renderingPage}
+                    onClick={() => goToPage(pageNumber - 1)}
+                    aria-label="Pagina precedente"
+                    className="p-1 text-zinc-300 hover:text-white disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const parsed = Number(pageInput);
+                      if (Number.isInteger(parsed)) {
+                        goToPage(parsed);
+                      } else {
+                        setPageInput(String(pageNumber));
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 text-xs text-zinc-300 tabular-nums"
+                  >
+                    <span>Pag.</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={numPages}
+                      value={pageInput}
+                      onChange={(e) => setPageInput(e.target.value)}
+                      onBlur={() => {
+                        const parsed = Number(pageInput);
+                        if (Number.isInteger(parsed)) {
+                          goToPage(parsed);
+                        } else {
+                          setPageInput(String(pageNumber));
+                        }
+                      }}
+                      aria-label="Numero pagina PDF"
+                      className="w-12 px-1.5 py-0.5 bg-[#171a21] border border-[#2d3240] rounded text-center font-mono text-zinc-100 focus:outline-none focus:border-amber-500"
+                    />
+                    <span className="text-zinc-400">/ {numPages}</span>
+                  </form>
+                  <button
+                    type="button"
+                    disabled={pageNumber >= numPages || renderingPage}
+                    onClick={() => goToPage(pageNumber + 1)}
+                    aria-label="Pagina successiva"
+                    className="p-1 text-zinc-300 hover:text-white disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="inline-flex items-center gap-1 bg-[#0e1015] border border-[#2d3240] rounded-md px-1.5 py-1 text-xs">
+                  <button
+                    type="button"
+                    disabled={zoom <= 0.75}
+                    onClick={() => setZoom((z) => Math.max(0.75, z - 0.25))}
+                    title="Riduci zoom"
+                    className="p-1 text-zinc-300 hover:text-white disabled:opacity-40 cursor-pointer"
+                  >
+                    <ZoomOut className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="px-1 font-mono text-zinc-300 tabular-nums">
+                    {Math.round(zoom * 100)}%
+                  </span>
+                  <button
+                    type="button"
+                    disabled={zoom >= 2}
+                    onClick={() => setZoom((z) => Math.min(2, z + 0.25))}
+                    title="Aumenta zoom"
+                    className="p-1 text-zinc-300 hover:text-white disabled:opacity-40 cursor-pointer"
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={renderingPage}
+                  onClick={() => void handleAutoDetectOnPage()}
+                  className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-[#2d3240] text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <ScanSearch className="w-3.5 h-3.5 text-amber-400" />
+                  Rileva QR
+                </button>
+              </div>
+            )}
+          </div>
+
+          {pdfError && (
+            <div
+              role="alert"
+              className="bg-red-500/10 border border-red-500/30 text-red-300 text-xs rounded-lg px-3.5 py-2.5"
+            >
+              {pdfError}
+            </div>
+          )}
+
+          {/* Workspace: PDF Page Selector + Crop Preview */}
+          {loadingPdf ? (
+            <div className="py-14 flex flex-col items-center justify-center gap-2 text-xs text-zinc-400 bg-[#0e1015] border border-[#272b36] rounded-lg">
+              <Loader2 className="w-6 h-6 animate-spin text-amber-400" />
+              <span>Caricamento PDF in corso...</span>
+            </div>
+          ) : numPages === 0 ? (
+            <div className="py-12 px-4 text-center space-y-2 bg-[#0e1015] border border-dashed border-[#2d3240] rounded-lg">
+              <FileUp className="w-7 h-7 text-zinc-500 mx-auto" />
+              <p className="text-sm text-zinc-200 font-medium">
+                Seleziona un documento PDF per scegliere il QR Code
+              </p>
+              <p className="text-xs text-zinc-400 max-w-md mx-auto">
+                Potrai sfogliare le pagine del PDF e trascinare un riquadro intorno
+                al QR Code da associare alla tessera del socio.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-[1fr_250px] gap-4 items-start">
+              {/* Interactive PDF Page Canvas */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs text-zinc-400">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Crop className="w-3.5 h-3.5 text-amber-400" />
+                    Trascina un riquadro sopra il QR Code nella pagina selezionata
+                  </span>
+                  {renderingPage && (
+                    <span className="inline-flex items-center gap-1 text-amber-400">
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      Rendering...
+                    </span>
+                  )}
+                </div>
+
+                <div className="bg-[#0e1015] border border-[#272b36] rounded-lg p-3 overflow-auto max-h-[50vh] flex justify-center">
+                  <div
+                    onPointerDown={handlePointerDown}
+                    onPointerMove={handlePointerMove}
+                    onPointerUp={(e) => void handlePointerUp(e)}
+                    className="relative inline-block touch-none select-none cursor-crosshair shrink-0"
+                  >
+                    <canvas
+                      ref={pageCanvasRef}
+                      className="block max-w-full h-auto rounded shadow-sm bg-white"
+                    />
+                    {selection && selection.w > 0 && selection.h > 0 && (
+                      <div
+                        style={{
+                          left: `${selection.x * 100}%`,
+                          top: `${selection.y * 100}%`,
+                          width: `${selection.w * 100}%`,
+                          height: `${selection.h * 100}%`,
+                        }}
+                        className="absolute border-2 border-amber-400 bg-amber-400/20 pointer-events-none"
+                      />
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Selected QR Preview */}
+              <div className="bg-[#0e1015] border border-[#272b36] rounded-lg p-4 space-y-3">
+                <div className="text-xs font-semibold text-zinc-200">
+                  Anteprima QR selezionato
+                </div>
+
+                {activePreviewUrl ? (
+                  <div className="space-y-3">
+                    <div className="bg-white rounded-lg p-3 flex items-center justify-center">
+                      <img
+                        src={activePreviewUrl}
+                        alt="Anteprima QR Code selezionato"
+                        className="w-40 h-40 object-contain"
+                      />
+                    </div>
+
+                    {preview?.decodedText ? (
+                      <div className="space-y-1.5 text-xs">
+                        <div className="inline-flex items-center gap-1 text-emerald-400 font-medium">
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>QR Code riconosciuto</span>
+                        </div>
+                        <div className="font-mono text-[11px] text-zinc-300 bg-[#171a21] border border-[#272b36] rounded px-2 py-1.5 break-all max-h-20 overflow-y-auto">
+                          {preview.decodedText}
+                        </div>
+                        {preview.regeneratedDataUrl && (
+                          <label className="inline-flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer pt-1">
+                            <input
+                              type="checkbox"
+                              checked={preview.useRegenerated}
+                              onChange={(e) =>
+                                setPreview((prev) =>
+                                  prev
+                                    ? { ...prev, useRegenerated: e.target.checked }
+                                    : null
+                                )
+                              }
+                              className="accent-amber-500 w-3.5 h-3.5"
+                            />
+                            Ricostruisci QR ad alta nitidezza
+                          </label>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-zinc-400 leading-relaxed">
+                        Ritaglio immagine acquisito dalla pagina PDF (verrà salvato
+                        così com&apos;è sulla tessera).
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="py-10 text-center space-y-2 text-xs text-zinc-500">
+                    <QrCode className="w-8 h-8 mx-auto text-zinc-600" />
+                    <p>
+                      Nessuna selezione ancora effettuata su questa pagina.
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="px-4 sm:px-6 py-4 border-t border-[#272b36] flex flex-wrap items-center justify-end gap-2.5 bg-[#13161c]">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-sm font-medium rounded-lg transition-colors cursor-pointer"
+          >
+            Chiudi
+          </button>
+          <button
+            type="button"
+            disabled={!activePreviewUrl || saving}
+            onClick={() => void handleSaveQrToMember()}
+            className="inline-flex items-center gap-2 px-4 py-2 bg-amber-500 hover:bg-amber-400 disabled:bg-zinc-700 disabled:text-zinc-400 text-zinc-950 text-sm font-semibold rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed"
+          >
+            {saving ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4" />
+            )}
+            Salva QR sulla tessera
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

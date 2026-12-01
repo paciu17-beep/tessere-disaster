@@ -6,6 +6,8 @@ interface CfBarcodeProps {
   cf: string;
   memberName?: string;
   mode?: 'both' | 'barcode' | 'qr';
+  customQrDataUrl?: string;
+  customQrText?: string;
 }
 
 export function generateBarcodeDataUrl(cf: string): string | null {
@@ -54,13 +56,17 @@ export function CfBarcode({
   cf,
   memberName,
   mode = 'both',
+  customQrDataUrl,
+  customQrText,
 }: CfBarcodeProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  const [generatedQrUrl, setGeneratedQrUrl] = useState<string | null>(null);
   const cleanCf = cf.trim().toUpperCase();
 
   const showBarcode = mode === 'both' || mode === 'barcode';
-  const showQr = mode === 'both' || mode === 'qr';
+  const showQr =
+    mode === 'qr' || (mode === 'both' && Boolean(customQrDataUrl));
+  const resolvedQrUrl = customQrDataUrl || generatedQrUrl;
 
   useEffect(() => {
     if (!showBarcode || !svgRef.current || !cleanCf) return;
@@ -84,26 +90,26 @@ export function CfBarcode({
 
   useEffect(() => {
     let cancelled = false;
-    if (!showQr || !cleanCf) {
-      setQrDataUrl(null);
+    if (customQrDataUrl || !showQr || !cleanCf || mode === 'qr') {
+      setGeneratedQrUrl(null);
       return;
     }
     void generateQrCodeDataUrl(cleanCf).then((url) => {
       if (!cancelled) {
-        setQrDataUrl(url);
+        setGeneratedQrUrl(url);
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [cleanCf, showQr]);
+  }, [cleanCf, showQr, customQrDataUrl, mode]);
 
   if (!cleanCf) return null;
 
   return (
     <div
       className={`flex flex-col items-center bg-white text-zinc-950 rounded-lg px-4 py-4 border border-zinc-200 w-full space-y-2.5 ${
-        mode === 'both' ? 'max-w-[460px]' : 'max-w-[340px]'
+        mode === 'both' && resolvedQrUrl ? 'max-w-[460px]' : 'max-w-[340px]'
       }`}
     >
       {memberName && (
@@ -127,15 +133,15 @@ export function CfBarcode({
           </div>
         )}
 
-        {showQr && qrDataUrl && (
+        {showQr && resolvedQrUrl && (
           <div
             className={`flex flex-col items-center shrink-0 ${
-              mode === 'both' ? 'sm:border-l sm:border-zinc-200 sm:pl-4' : ''
+              showBarcode ? 'sm:border-l sm:border-zinc-200 sm:pl-4' : ''
             }`}
           >
             <img
-              src={qrDataUrl}
-              alt={`QR Code Codice Fiscale ${cleanCf}`}
+              src={resolvedQrUrl}
+              alt={`QR Code tessera ${memberName || cleanCf}`}
               className={
                 mode === 'qr'
                   ? 'w-44 h-44 object-contain'
@@ -143,14 +149,20 @@ export function CfBarcode({
               }
             />
             {mode === 'qr' ? (
-              <span className="mt-2 font-mono text-xs font-semibold tracking-wider text-zinc-800">
-                {cleanCf}
+              <span className="mt-2 font-mono text-xs font-semibold tracking-wider text-zinc-800 text-center break-all max-w-[260px]">
+                {customQrText || cleanCf}
               </span>
             ) : (
               <span className="mt-1 text-[11px] text-zinc-500 font-medium">
                 QR Code
               </span>
             )}
+          </div>
+        )}
+
+        {mode === 'qr' && !resolvedQrUrl && (
+          <div className="py-6 px-4 text-center text-xs text-zinc-600">
+            QR Code in attesa di assegnazione da parte della Reception.
           </div>
         )}
       </div>

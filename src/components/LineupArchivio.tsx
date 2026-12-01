@@ -9,28 +9,48 @@ import {
 } from 'firebase/firestore';
 import * as XLSX from 'xlsx';
 import {
+  AlertTriangle,
+  BookOpen,
+  CalendarClock,
   CheckCircle2,
+  CheckSquare,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Download,
   FileDown,
+  Hash,
   Loader2,
   Pencil,
   QrCode,
   Receipt,
+  RefreshCw,
   ScanBarcode,
   Search,
+  ShieldCheck,
+  Square,
   Trash2,
   Upload,
+  UserCheck,
+  UserMinus,
   Users,
   X,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import type { AssociationSettings, ImportedRowPreview, Socio } from '../types';
+import { getSocioBirthInfo } from '../utils/codiceFiscaleCodec';
 import { esportaSociExcel } from '../utils/excelExport';
+import {
+  formatItalianDate,
+  getMembershipExpiryInfo,
+  type MembershipExpiryInfo,
+} from '../utils/membershipExpiry';
 import { generaRicevutaPDF, generaSocioPDF } from '../utils/pdfGenerator';
 import { parseExcelRows } from '../utils/validation';
+import { AdminQrPdfModal } from './AdminQrPdfModal';
 import { CfBarcode } from './CfBarcode';
+import { TesseraSocioCard } from './TesseraSocioCard';
 
 interface LineupArchivioProps {
   user: User;
@@ -54,6 +74,28 @@ interface LineupArchivioProps {
 const FIRESTORE_BATCH_CHUNK = 400;
 const ROWS_PER_PAGE = 25;
 
+const STANDARD_CAUSE_CESSAZIONE = [
+  'Dimissioni volontarie',
+  'Mancato rinnovo quota',
+  'Decadenza per morosità',
+  'Esclusione deliberata da CD/Assemblea',
+  'Decesso',
+];
+
+function isSocioCessato(s: Socio): boolean {
+  return Boolean(s.dataCessazione?.trim() || s.causaCessazione?.trim());
+}
+
+function parseItalianDateToTimestamp(value?: string): number {
+  if (!value) return Number.MAX_SAFE_INTEGER;
+  const match = value.trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (!match) return Number.MAX_SAFE_INTEGER;
+  const day = Number(match[1]);
+  const month = Number(match[2]) - 1;
+  const year = Number(match[3]);
+  return new Date(year, month, day).getTime();
+}
+
 export function LineupArchivio({
   user,
   isAdmin,
@@ -73,6 +115,11 @@ export function LineupArchivio({
   onNotify,
 }: LineupArchivioProps) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'active' | 'todo' | 'expiring' | 'ceased'
+  >('all');
+  const [showAllExpiring, setShowAllExpiring] = useState(false);
+  const [showLibroSociRules, setShowLibroSociRules] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [cfLookupResults, setCfLookupResults] = useState<Socio[]>([]);
   const [isExporting, setIsExporting] = useState(false);
@@ -80,6 +127,19 @@ export function LineupArchivio({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+
+  const [togglingTesseraId, setTogglingTesseraId] = useState<string | null>(null);
+  const [downloadingPdfId, setDownloadingPdfId] = useState<string | null>(null);
+  const [renewModalSocio, setRenewModalSocio] = useState<Socio | null>(null);
+  const [isRenewing, setIsRenewing] = useState(false);
+  const [renewError, setRenewError] = useState<string | null>(null);
+
+  const [isAssigningProgressivi, setIsAssigningProgressivi] = useState(false);
+  const [cessazioneSocio, setCessazioneSocio] = useState<Socio | null>(null);
+  const [cessazioneData, setCessazioneData] = useState('');
+  const [cessazioneCausa, setCessazioneCausa] = useState('');
+  const [cessazioneError, setCessazioneError] = useState<string | null>(null);
+  const [isSavingCessazione, setIsSavingCessazione] = useState(false);
 
   const [importPreview, setImportPreview] = useState<ImportedRowPreview[] | null>(
     null
@@ -90,6 +150,8 @@ export function LineupArchivio({
     socio: Socio;
     mode: 'barcode' | 'qr';
   } | null>(null);
+  const [adminQrSocio, setAdminQrSocio] = useState<Socio | null>(null);
+  const [cachedPdfFile, setCachedPdfFile] = useState<File | null>(null);
 
   const [ricevutaSocio, setRicevutaSocio] = useState<Socio | null>(null);
   const [ricevutaNumero, setRicevutaNumero] = useState('');
@@ -100,11 +162,169 @@ export function LineupArchivio({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const openCessazioneModal = (s: Socio) => {
+    setCessazioneSocio(s);
+    setCessazioneData(s.dataCessazione || formatItalianDate(new Date()));
+    setCessazioneCausa(s.causaCessazione || '');
+    setCessazioneError(null);
+  };
+
+  const handleSaveCessazione = async () => {
+    if (!isAdmin || !cessazioneSocio || isSavingCessazione) return;
+    const dataCess = cessazioneData.trim().slice(0, 20);
+    const causaCess = cessazioneCausa.trim().slice(0, 120);
+
+    if (!dataCess) {
+      setCessazioneError('Inserisci la data di cessazione.');
+      return;
+    }
+    if (!causaCess) {
+      setCessazioneError('Inserisci o seleziona la causa di cessazione.');
+      return;
+    }
+
+    setCessazioneError(null);
+    setIsSavingCessazione(true);
+    try {
+      try {
+        await updateDoc(doc(db, 'soci', cessazioneSocio.id), {
+          dataCessazione: dataCess,
+          causaCessazione: causaCess,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(
+          err,
+          OperationType.UPDATE,
+          `soci/${cessazioneSocio.id}`
+        );
+      }
+
+      setCfLookupResults((prev) =>
+        prev.map((item) =>
+          item.id === cessazioneSocio.id
+            ? { ...item, dataCessazione: dataCess, causaCessazione: causaCess }
+            : item
+        )
+      );
+      const fullName = `${cessazioneSocio.cognome} ${cessazioneSocio.nome}`;
+      setCessazioneSocio(null);
+      onNotify(
+        `Cessazione registrata nello storico per ${fullName} (record conservato ai sensi RUNTS).`
+      );
+    } catch (err) {
+      setCessazioneError(
+        err instanceof Error ? err.message : 'Errore salvataggio cessazione.'
+      );
+    } finally {
+      setIsSavingCessazione(false);
+    }
+  };
+
+  const handleRiattivaSocio = async () => {
+    if (!isAdmin || !cessazioneSocio || isSavingCessazione) return;
+    setCessazioneError(null);
+    setIsSavingCessazione(true);
+    try {
+      try {
+        await updateDoc(doc(db, 'soci', cessazioneSocio.id), {
+          dataCessazione: '',
+          causaCessazione: '',
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(
+          err,
+          OperationType.UPDATE,
+          `soci/${cessazioneSocio.id}`
+        );
+      }
+
+      setCfLookupResults((prev) =>
+        prev.map((item) =>
+          item.id === cessazioneSocio.id
+            ? { ...item, dataCessazione: '', causaCessazione: '' }
+            : item
+        )
+      );
+      const fullName = `${cessazioneSocio.cognome} ${cessazioneSocio.nome}`;
+      setCessazioneSocio(null);
+      onNotify(`Socio ${fullName} ripristinato come attivo nel Libro Soci.`);
+    } catch (err) {
+      setCessazioneError(
+        err instanceof Error ? err.message : 'Errore durante la riattivazione.'
+      );
+    } finally {
+      setIsSavingCessazione(false);
+    }
+  };
+
+  const handleAssignProgressivi = async () => {
+    if (!isAdmin || isAssigningProgressivi) return;
+    const unnumbered = soci.filter(
+      (s) =>
+        typeof s.numeroProgressivo !== 'number' ||
+        !Number.isInteger(s.numeroProgressivo) ||
+        s.numeroProgressivo < 1
+    );
+    if (unnumbered.length === 0) return;
+
+    setIsAssigningProgressivi(true);
+    try {
+      let nextProg =
+        soci.reduce(
+          (max, s) =>
+            typeof s.numeroProgressivo === 'number' && s.numeroProgressivo > max
+              ? s.numeroProgressivo
+              : max,
+          0
+        ) + 1;
+
+      const sortedChrono = [...unnumbered].sort((a, b) => {
+        const ta = a.createdAt?.toMillis?.() ?? parseItalianDateToTimestamp(a.data_registrazione);
+        const tb = b.createdAt?.toMillis?.() ?? parseItalianDateToTimestamp(b.data_registrazione);
+        if (ta !== tb) return ta - tb;
+        return a.cognome.localeCompare(b.cognome, 'it');
+      });
+
+      const assignedMap = new Map<string, number>();
+      for (let i = 0; i < sortedChrono.length; i += FIRESTORE_BATCH_CHUNK) {
+        const chunk = sortedChrono.slice(i, i + FIRESTORE_BATCH_CHUNK);
+        const batch = writeBatch(db);
+        for (const s of chunk) {
+          const prog = nextProg++;
+          assignedMap.set(s.id, prog);
+          batch.update(doc(db, 'soci', s.id), {
+            numeroProgressivo: prog,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        try {
+          await batch.commit();
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, 'soci');
+        }
+      }
+
+      setCfLookupResults((prev) =>
+        prev.map((item) => {
+          const prog = assignedMap.get(item.id);
+          return prog ? { ...item, numeroProgressivo: prog } : item;
+        })
+      );
+      onNotify(
+        `Assegnati ${sortedChrono.length} numeri progressivi in ordine cronologico.`
+      );
+    } finally {
+      setIsAssigningProgressivi(false);
+    }
+  };
+
   const openRicevutaModal = (s: Socio) => {
     const defaultNum = `${associationSettings.annoTesseramento}-${s.id
       .slice(-4)
       .toUpperCase()}`;
-    const todayIt = new Date().toLocaleDateString('it-IT');
+    const todayIt = formatItalianDate(new Date());
     setRicevutaSocio(s);
     setRicevutaNumero(s.numeroRicevuta || defaultNum);
     setRicevutaData(s.dataPagamento || todayIt);
@@ -231,9 +451,114 @@ export function LineupArchivio({
     }
   };
 
+  const handleToggleTesseraFatta = async (s: Socio) => {
+    if (!isAdmin || togglingTesseraId) return;
+    const nextValue = !s.tesseraFatta;
+    setTogglingTesseraId(s.id);
+    try {
+      try {
+        await updateDoc(doc(db, 'soci', s.id), {
+          tesseraFatta: nextValue,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `soci/${s.id}`);
+      }
+
+      setCfLookupResults((prev) =>
+        prev.map((item) =>
+          item.id === s.id ? { ...item, tesseraFatta: nextValue } : item
+        )
+      );
+      onNotify(
+        nextValue
+          ? `Tessera fatta registrata per ${s.cognome} ${s.nome}.`
+          : `Tessera impostata come da fare per ${s.cognome} ${s.nome}.`
+      );
+    } catch (err) {
+      onNotify(
+        err instanceof Error
+          ? err.message
+          : 'Errore durante aggiornamento stato tessera.'
+      );
+    } finally {
+      setTogglingTesseraId(null);
+    }
+  };
+
+  const handleDownloadSocioPdf = async (s: Socio) => {
+    if (downloadingPdfId) return;
+    setDownloadingPdfId(s.id);
+    try {
+      await generaSocioPDF(s, associationSettings);
+      onNotify(`Modulo PDF scaricato per ${s.cognome} ${s.nome}.`);
+    } catch {
+      onNotify('Impossibile generare il modulo PDF.');
+    } finally {
+      setDownloadingPdfId(null);
+    }
+  };
+
+  const handleRenewSocio = async (openReceiptAfter: boolean) => {
+    if (!isAdmin || !renewModalSocio || isRenewing) return;
+    setRenewError(null);
+    setIsRenewing(true);
+    const todayFormatted = formatItalianDate(new Date());
+
+    try {
+      try {
+        await updateDoc(doc(db, 'soci', renewModalSocio.id), {
+          data_registrazione: todayFormatted,
+          quotaPagata: false,
+          tesseraFatta: false,
+          dataPagamento: '',
+          numeroRicevuta: '',
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(
+          err,
+          OperationType.UPDATE,
+          `soci/${renewModalSocio.id}`
+        );
+      }
+
+      const renewedSocio: Socio = {
+        ...renewModalSocio,
+        data_registrazione: todayFormatted,
+        quotaPagata: false,
+        tesseraFatta: false,
+        dataPagamento: '',
+        numeroRicevuta: '',
+      };
+
+      setCfLookupResults((prev) =>
+        prev.map((item) =>
+          item.id === renewModalSocio.id ? renewedSocio : item
+        )
+      );
+
+      const fullName = `${renewModalSocio.cognome} ${renewModalSocio.nome}`;
+      setRenewModalSocio(null);
+      onNotify(
+        `Tessera rinnovata per ${fullName} con decorrenza ${todayFormatted} (validità 365 giorni).`
+      );
+
+      if (openReceiptAfter) {
+        openRicevutaModal(renewedSocio);
+      }
+    } catch (err) {
+      setRenewError(
+        err instanceof Error ? err.message : 'Errore durante il rinnovo.'
+      );
+    } finally {
+      setIsRenewing(false);
+    }
+  };
+
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery]);
+  }, [searchQuery, statusFilter]);
 
   useEffect(() => {
     if (!isAdmin || !hasMoreOnServer) {
@@ -267,17 +592,141 @@ export function LineupArchivio({
     return [...extras, ...soci];
   }, [soci, cfLookupResults]);
 
+  const expiryById = useMemo(() => {
+    const map = new Map<string, MembershipExpiryInfo>();
+    const now = new Date();
+    for (const s of combinedSoci) {
+      map.set(s.id, getMembershipExpiryInfo(s, now));
+    }
+    return map;
+  }, [combinedSoci]);
+
+  const expiringSectionItems = useMemo(() => {
+    return soci
+      .filter((socio) => !isSocioCessato(socio))
+      .map((socio) => ({
+        socio,
+        expiry: expiryById.get(socio.id) ?? getMembershipExpiryInfo(socio),
+      }))
+      .filter(
+        ({ expiry }) =>
+          expiry.status === 'expired' ||
+          expiry.status === 'warning_10d' ||
+          expiry.status === 'expiring_30d'
+      )
+      .sort(
+        (a, b) =>
+          (a.expiry.daysRemaining ?? 9999) - (b.expiry.daysRemaining ?? 9999)
+      );
+  }, [soci, expiryById]);
+
+  const expiredCount = useMemo(
+    () =>
+      expiringSectionItems.filter(({ expiry }) => expiry.status === 'expired')
+        .length,
+    [expiringSectionItems]
+  );
+
+  const within10DaysCount = useMemo(
+    () =>
+      expiringSectionItems.filter(
+        ({ expiry }) => expiry.status === 'warning_10d'
+      ).length,
+    [expiringSectionItems]
+  );
+
+  const within30DaysCount = useMemo(
+    () =>
+      expiringSectionItems.filter(
+        ({ expiry }) => expiry.status === 'expiring_30d'
+      ).length,
+    [expiringSectionItems]
+  );
+
+  const activeCount = useMemo(
+    () => soci.filter((s) => !isSocioCessato(s)).length,
+    [soci]
+  );
+
+  const ceasedCount = useMemo(
+    () => soci.filter((s) => isSocioCessato(s)).length,
+    [soci]
+  );
+
+  const unnumberedCount = useMemo(
+    () =>
+      soci.filter(
+        (s) =>
+          typeof s.numeroProgressivo !== 'number' ||
+          !Number.isInteger(s.numeroProgressivo) ||
+          s.numeroProgressivo < 1
+      ).length,
+    [soci]
+  );
+
+  const todoTesseraCount = useMemo(
+    () => soci.filter((s) => !s.tesseraFatta && !isSocioCessato(s)).length,
+    [soci]
+  );
+
   const filteredSoci = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return soci;
-    return combinedSoci.filter(
-      (s) =>
-        s.cognome.toLowerCase().includes(q) ||
-        s.nome.toLowerCase().includes(q) ||
-        s.cf.toLowerCase().includes(q) ||
-        (s.email || '').toLowerCase().includes(q)
-    );
-  }, [soci, combinedSoci, searchQuery]);
+    const baseList = q
+      ? combinedSoci.filter((s) => {
+          const birth = getSocioBirthInfo(s);
+          return (
+            s.cognome.toLowerCase().includes(q) ||
+            s.nome.toLowerCase().includes(q) ||
+            s.cf.toLowerCase().includes(q) ||
+            (s.email || '').toLowerCase().includes(q) ||
+            (s.numeroTessera || '').toLowerCase().includes(q) ||
+            birth.luogoNascita.toLowerCase().includes(q) ||
+            birth.dataNascita.toLowerCase().includes(q) ||
+            (s.estremiDelibera || '').toLowerCase().includes(q) ||
+            (typeof s.numeroProgressivo === 'number' &&
+              String(s.numeroProgressivo).includes(q))
+          );
+        })
+      : soci;
+
+    if (isAdmin && statusFilter === 'active') {
+      return baseList.filter((s) => !isSocioCessato(s));
+    }
+
+    if (isAdmin && statusFilter === 'ceased') {
+      return baseList.filter((s) => isSocioCessato(s));
+    }
+
+    if (isAdmin && statusFilter === 'todo') {
+      return baseList.filter((s) => !s.tesseraFatta && !isSocioCessato(s));
+    }
+
+    if (isAdmin && statusFilter === 'expiring') {
+      return baseList
+        .filter((s) => {
+          if (isSocioCessato(s)) return false;
+          const info = expiryById.get(s.id) ?? getMembershipExpiryInfo(s);
+          return (
+            info.status === 'expired' ||
+            info.status === 'warning_10d' ||
+            info.status === 'expiring_30d'
+          );
+        })
+        .sort((a, b) => {
+          const da =
+            expiryById.get(a.id)?.daysRemaining ??
+            getMembershipExpiryInfo(a).daysRemaining ??
+            9999;
+          const dbVal =
+            expiryById.get(b.id)?.daysRemaining ??
+            getMembershipExpiryInfo(b).daysRemaining ??
+            9999;
+          return da - dbVal;
+        });
+    }
+
+    return baseList;
+  }, [soci, combinedSoci, searchQuery, isAdmin, statusFilter, expiryById]);
 
   const totalPages = Math.max(1, Math.ceil(filteredSoci.length / ROWS_PER_PAGE));
   const safePage = Math.min(currentPage, totalPages);
@@ -382,7 +831,7 @@ export function LineupArchivio({
     if (validRows.length === 0) return;
 
     setIsImporting(true);
-    const todayFormatted = new Date().toLocaleDateString('it-IT');
+    const todayFormatted = formatItalianDate(new Date());
 
     try {
       for (let i = 0; i < validRows.length; i += FIRESTORE_BATCH_CHUNK) {
@@ -390,7 +839,7 @@ export function LineupArchivio({
         const batch = writeBatch(db);
         for (const row of chunk) {
           const ref = doc(collection(db, 'soci'));
-          batch.set(ref, {
+          const payload: Record<string, unknown> = {
             cognome: row.cognome,
             nome: row.nome,
             cf: row.cf,
@@ -405,7 +854,23 @@ export function LineupArchivio({
             submittedByUid: user.uid,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          });
+          };
+          if (
+            typeof row.numeroProgressivo === 'number' &&
+            Number.isInteger(row.numeroProgressivo) &&
+            row.numeroProgressivo >= 1 &&
+            row.numeroProgressivo <= 1000000
+          ) {
+            payload.numeroProgressivo = row.numeroProgressivo;
+          }
+          if (row.dataAmmissione) payload.dataAmmissione = row.dataAmmissione.slice(0, 20);
+          if (row.estremiDelibera) payload.estremiDelibera = row.estremiDelibera.slice(0, 120);
+          if (row.categoriaSocio) payload.categoriaSocio = row.categoriaSocio.slice(0, 40);
+          if (row.numeroTessera) payload.numeroTessera = row.numeroTessera.slice(0, 40);
+          if (row.dataCessazione) payload.dataCessazione = row.dataCessazione.slice(0, 20);
+          if (row.causaCessazione) payload.causaCessazione = row.causaCessazione.slice(0, 120);
+
+          batch.set(ref, payload);
         }
         try {
           await batch.commit();
@@ -431,38 +896,71 @@ export function LineupArchivio({
   return (
     <div className="space-y-6">
       {/* Header & Actions */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold text-zinc-100">
-            {isAdmin ? 'Lineup Soci' : 'Le Mie Tessere'}
+            {isAdmin ? 'Libro Soci APS · Lineup' : 'Le Mie Tessere'}
           </h1>
           <p className="text-sm text-zinc-400 tabular-nums mt-0.5">
             {totalCount} {totalCount === 1 ? 'tesserato registrato' : 'tesserati registrati'}
+            {isAdmin && ceasedCount > 0 ? ` · ${ceasedCount} cessati in storico` : ''}
             {hasMoreOnServer ? ` · ${soci.length} caricati` : ''}
             {searchQuery.trim() ? ` · ${filteredSoci.length} risultati` : ''}
           </p>
         </div>
 
         {isAdmin && (
-          <div className="grid grid-cols-2 sm:flex sm:items-center gap-2.5 sm:gap-3">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-2 sm:gap-2.5">
+            {unnumberedCount > 0 && (
+              <button
+                type="button"
+                disabled={isAssigningProgressivi}
+                onClick={() => void handleAssignProgressivi()}
+                title="Assegna in ordine cronologico il numero progressivo ai soci che non ne hanno ancora uno"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-[#171a21] hover:bg-zinc-800 disabled:opacity-50 border border-[#272b36] text-zinc-100 text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {isAssigningProgressivi ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+                ) : (
+                  <Hash className="w-4 h-4 text-amber-400" />
+                )}
+                Numera progressivi ({unnumberedCount})
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowLibroSociRules((v) => !v)}
+              aria-expanded={showLibroSociRules}
+              className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-[#171a21] hover:bg-zinc-800 border border-[#272b36] text-zinc-100 text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <BookOpen className="w-4 h-4 text-amber-400" />
+              Regole &amp; GDPR
+              {showLibroSociRules ? (
+                <ChevronUp className="w-3.5 h-3.5 text-zinc-400" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
+              )}
+            </button>
+
             <button
               type="button"
               onClick={() => void handleExportClick()}
               disabled={totalCount === 0 || isExporting}
-              className="inline-flex items-center justify-center gap-2 min-h-[40px] px-3.5 sm:px-4 py-2 bg-[#171a21] hover:bg-zinc-800 disabled:opacity-50 border border-[#272b36] text-zinc-100 text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center justify-center gap-2 min-h-[40px] px-3.5 sm:px-4 py-2 bg-[#171a21] hover:bg-zinc-800 disabled:opacity-50 border border-[#272b36] text-zinc-100 text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               {isExporting ? (
                 <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
               ) : (
                 <Download className="w-4 h-4 text-amber-400" />
               )}
-              Esporta Excel
+              Esporta Libro Soci
             </button>
 
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center justify-center gap-2 min-h-[40px] px-3.5 sm:px-4 py-2 bg-amber-500 hover:bg-amber-400 text-zinc-950 text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center justify-center gap-2 min-h-[40px] px-3.5 sm:px-4 py-2 bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Upload className="w-4 h-4" />
               Importa Excel
@@ -478,6 +976,74 @@ export function LineupArchivio({
           </div>
         )}
       </div>
+
+      {/* Collapsible RUNTS Libro Soci & GDPR Rules Panel */}
+      {isAdmin && showLibroSociRules && (
+        <section
+          aria-labelledby="libro-soci-rules-title"
+          className="bg-[#171a21] border border-[#272b36] rounded-xl p-5 space-y-4"
+        >
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <ShieldCheck className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+              <div>
+                <h2
+                  id="libro-soci-rules-title"
+                  className="text-base font-semibold text-zinc-100"
+                >
+                  Regole di tenuta Libro Soci APS (RUNTS) &amp; Privacy GDPR
+                </h2>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  Riferimento: D.Lgs. 117/2017 (Codice del Terzo Settore, art. 15) e Regolamento UE 2016/679 (GDPR)
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowLibroSociRules(false)}
+              aria-label="Chiudi note Libro Soci"
+              className="text-zinc-400 hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs text-zinc-300 leading-relaxed">
+            <div className="bg-[#0e1015] border border-[#272b36] rounded-lg p-3.5 space-y-1">
+              <div className="font-semibold text-zinc-100">
+                1. Numerazione progressiva e continuità
+              </div>
+              <p className="text-zinc-400">
+                I soci sono iscritti in ordine cronologico con numero progressivo univoco. I numeri già assegnati non vanno mai alterati o riutilizzati per nuovi ingressi.
+              </p>
+            </div>
+            <div className="bg-[#0e1015] border border-[#272b36] rounded-lg p-3.5 space-y-1">
+              <div className="font-semibold text-zinc-100">
+                2. Conservazione dello storico (no cancellazioni)
+              </div>
+              <p className="text-zinc-400">
+                In caso di dimissioni, morosità o esclusione, non eliminare la scheda del socio: usa &quot;Cessazione&quot; per registrare data e causa, mantenendo intatto lo storico associativo.
+              </p>
+            </div>
+            <div className="bg-[#0e1015] border border-[#272b36] rounded-lg p-3.5 space-y-1">
+              <div className="font-semibold text-zinc-100">
+                3. Delibere, categorie e quote
+              </div>
+              <p className="text-zinc-400">
+                Annota data di ammissione ed estremi della delibera del Consiglio Direttivo, la categoria statutaria (Ordinario, Fondatore, Sostenitore, Volontario), il numero tessera ACSI e la regolarità della quota con ricevuta.
+              </p>
+            </div>
+            <div className="bg-[#0e1015] border border-[#272b36] rounded-lg p-3.5 space-y-1">
+              <div className="font-semibold text-zinc-100">
+                4. Privacy GDPR e diritto di accesso
+              </div>
+              <p className="text-zinc-400">
+                L&apos;accesso completo al Libro Soci è riservato ai soli amministratori autorizzati; ciascun socio accede esclusivamente ai propri dati. I dati e le ricevute vanno conservati per almeno 10 anni ai fini legali e fiscali.
+              </p>
+            </div>
+          </div>
+        </section>
+      )}
 
       {importError && (
         <div
@@ -504,35 +1070,302 @@ export function LineupArchivio({
         </div>
       )}
 
+      {/* Admin Expiring Memberships Section */}
+      {isAdmin && (
+        <section
+          aria-labelledby="expiring-section-title"
+          className="bg-[#171a21] border border-[#272b36] rounded-xl overflow-hidden"
+        >
+          <div className="px-4 sm:px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <CalendarClock className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+              <div>
+                <h2
+                  id="expiring-section-title"
+                  className="text-base font-semibold text-zinc-100"
+                >
+                  Tessere in scadenza e da rinnovare
+                </h2>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  Validità 365 giorni · monitoraggio scadenze entro 30 giorni e avviso ai soci 10 giorni prima
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+              <span
+                className={
+                  expiredCount > 0
+                    ? 'text-red-400 font-semibold'
+                    : 'text-zinc-400'
+                }
+              >
+                {expiredCount} {expiredCount === 1 ? 'scaduta' : 'scadute'}
+              </span>
+              <span className="text-zinc-600" aria-hidden="true">
+                ·
+              </span>
+              <span
+                className={
+                  within10DaysCount > 0
+                    ? 'text-amber-400 font-semibold'
+                    : 'text-zinc-400'
+                }
+              >
+                {within10DaysCount} entro 10 gg
+              </span>
+              <span className="text-zinc-600" aria-hidden="true">
+                ·
+              </span>
+              <span
+                className={
+                  within30DaysCount > 0
+                    ? 'text-zinc-200 font-medium'
+                    : 'text-zinc-500'
+                }
+              >
+                {within30DaysCount} entro 30 gg
+              </span>
+            </div>
+          </div>
+
+          {hasMoreOnServer && (
+            <div className="border-t border-[#272b36] bg-[#13161c] px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+              <span className="tabular-nums">
+                Controllo scadenze sui {soci.length} soci caricati (su {totalCount} in archivio). Carica tutti i soci per includere anche le iscrizioni meno recenti.
+              </span>
+              <button
+                type="button"
+                onClick={onLoadAll}
+                className="text-amber-400 hover:text-amber-300 font-medium underline underline-offset-4 cursor-pointer whitespace-nowrap"
+              >
+                Carica tutti i {totalCount} soci
+              </button>
+            </div>
+          )}
+
+          <div className="border-t border-[#272b36]">
+            {loading ? (
+              <div className="px-4 sm:px-5 py-4 text-xs text-zinc-400">
+                Verifica scadenze in corso...
+              </div>
+            ) : expiringSectionItems.length === 0 ? (
+              <div className="px-4 sm:px-5 py-3.5 flex items-center gap-2.5 text-xs sm:text-sm text-emerald-400">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>
+                  Nessuna tessera scaduta o in scadenza nei prossimi 30 giorni.
+                </span>
+              </div>
+            ) : (
+              <>
+                <div className="divide-y divide-[#272b36]">
+                  {(showAllExpiring
+                    ? expiringSectionItems
+                    : expiringSectionItems.slice(0, 6)
+                  ).map(({ socio, expiry }) => {
+                    const isExpired = expiry.status === 'expired';
+                    const isUrgent10d = expiry.status === 'warning_10d';
+                    return (
+                      <div
+                        key={socio.id}
+                        className="px-4 sm:px-5 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm">
+                            <span className="font-medium text-zinc-100">
+                              {socio.cognome} {socio.nome}
+                            </span>
+                            <span className="text-zinc-600" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="font-mono text-xs text-zinc-300 tabular-nums">
+                              {socio.cf}
+                            </span>
+                            <span className="text-zinc-600" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="font-mono text-xs text-zinc-400 tabular-nums">
+                              {socio.telefono}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs tabular-nums">
+                            <span
+                              className={`inline-flex items-center gap-1 font-semibold ${
+                                isExpired
+                                  ? 'text-red-400'
+                                  : isUrgent10d
+                                  ? 'text-amber-400'
+                                  : 'text-zinc-200'
+                              }`}
+                            >
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                              {expiry.shortLabel}
+                            </span>
+                            <span className="text-zinc-600" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="text-zinc-300 font-mono">
+                              Scade il {expiry.expiryFormatted}
+                            </span>
+                            <span className="text-zinc-600" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="text-zinc-500 font-mono">
+                              Registrata {expiry.registeredFormatted}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRenewError(null);
+                              setRenewModalSocio(socio);
+                            }}
+                            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            Rinnova 365 gg
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openRicevutaModal(socio)}
+                            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-[#2d3240] text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <Receipt className="w-3.5 h-3.5 text-amber-400" />
+                            Ricevuta
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {expiringSectionItems.length > 6 && (
+                  <div className="border-t border-[#272b36] bg-[#13161c] px-4 sm:px-5 py-2.5 flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setShowAllExpiring((v) => !v)}
+                      className="text-xs font-medium text-amber-400 hover:text-amber-300 cursor-pointer"
+                    >
+                      {showAllExpiring
+                        ? 'Mostra solo le prime 6'
+                        : `Mostra tutte le ${expiringSectionItems.length} in scadenza`}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </section>
+      )}
+
       {/* Search & Batch Bar */}
       <div className="bg-[#171a21] border border-[#272b36] rounded-xl p-4 space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cerca per cognome, nome, codice fiscale o email..."
+              placeholder="Cerca per cognome, nome, CF, email, n. tessera o progressivo..."
               className="w-full pl-10 pr-4 py-2 bg-[#0e1015] border border-[#2d3240] rounded-lg text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500 transition-colors"
             />
           </div>
 
-          {isAdmin && selectedIds.length > 0 && (
-            <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
-              <span className="text-xs text-zinc-400 tabular-nums">
-                {selectedIds.length} selezionati
-              </span>
-              <button
-                type="button"
-                onClick={() => setConfirmDeleteOpen(true)}
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 bg-red-600 hover:bg-red-500 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+          <div className="flex flex-wrap items-center justify-between lg:justify-end gap-2.5 shrink-0">
+            {isAdmin && (
+              <div
+                role="tablist"
+                aria-label="Filtra stato Libro Soci"
+                className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#0e1015] border border-[#2d3240] rounded-lg"
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                Elimina selezionati
-              </button>
-            </div>
-          )}
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={statusFilter === 'all'}
+                  onClick={() => setStatusFilter('all')}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                    statusFilter === 'all'
+                      ? 'bg-[#202430] text-zinc-100'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Tutte ({soci.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={statusFilter === 'active'}
+                  onClick={() => setStatusFilter('active')}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                    statusFilter === 'active'
+                      ? 'bg-[#202430] text-zinc-100'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Attivi ({activeCount})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={statusFilter === 'todo'}
+                  onClick={() => setStatusFilter('todo')}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                    statusFilter === 'todo'
+                      ? 'bg-[#202430] text-zinc-100'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Da fare ({todoTesseraCount})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={statusFilter === 'expiring'}
+                  onClick={() => setStatusFilter('expiring')}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                    statusFilter === 'expiring'
+                      ? 'bg-amber-500 text-zinc-950 font-semibold'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  In scadenza ({expiringSectionItems.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={statusFilter === 'ceased'}
+                  onClick={() => setStatusFilter('ceased')}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                    statusFilter === 'ceased'
+                      ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Cessati ({ceasedCount})
+                </button>
+              </div>
+            )}
+
+            {isAdmin && selectedIds.length > 0 && (
+              <div className="flex items-center gap-3 shrink-0">
+                <span className="text-xs text-zinc-400 tabular-nums">
+                  {selectedIds.length} selezionati
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteOpen(true)}
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 bg-red-600 hover:bg-red-500 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Elimina selezionati
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         {isAdmin && hasMoreOnServer && searchQuery.trim().length > 0 && (
@@ -551,7 +1384,26 @@ export function LineupArchivio({
         )}
       </div>
 
-      {/* Data Table */}
+      {/* Member Card Grid (Soci only) vs Admin Data Table */}
+      {!isAdmin && !loading && filteredSoci.length > 0 ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 justify-items-start">
+          {filteredSoci.map((s) => {
+            const expiry = expiryById.get(s.id) ?? getMembershipExpiryInfo(s);
+            return (
+              <TesseraSocioCard
+                key={s.id}
+                socio={s}
+                expiry={expiry}
+                associationSettings={associationSettings}
+                onOpenCodeModal={(socioItem, mode) =>
+                  setCodeModal({ socio: socioItem, mode })
+                }
+                onNotify={onNotify}
+              />
+            );
+          })}
+        </div>
+      ) : (
       <div className="bg-[#171a21] border border-[#272b36] rounded-xl overflow-hidden">
         {loading ? (
           <div className="divide-y divide-[#272b36]">
@@ -615,8 +1467,21 @@ export function LineupArchivio({
                 </div>
               )}
 
-              {pagedSoci.map((s) => (
-                <div key={s.id} className="p-4 space-y-3">
+              {pagedSoci.map((s) => {
+                const cessato = isSocioCessato(s);
+                const birth = getSocioBirthInfo(s);
+                const expiry =
+                  expiryById.get(s.id) ?? getMembershipExpiryInfo(s);
+                const showWarning =
+                  !cessato &&
+                  (expiry.status === 'expired' ||
+                    expiry.status === 'warning_10d' ||
+                    (isAdmin && expiry.status === 'expiring_30d'));
+                return (
+                <div
+                  key={s.id}
+                  className={`p-4 space-y-3 ${cessato ? 'bg-zinc-900/45' : ''}`}
+                >
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-start gap-2.5 min-w-0">
                       {isAdmin && (
@@ -629,34 +1494,68 @@ export function LineupArchivio({
                         />
                       )}
                       <div className="min-w-0">
-                        <div className="font-medium text-sm text-zinc-100 break-words">
-                          <span>{s.cognome}</span>{' '}
+                        <div className="font-medium text-sm text-zinc-100 break-words flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          {isAdmin && typeof s.numeroProgressivo === 'number' && (
+                            <span className="font-mono text-xs text-amber-400 tabular-nums">
+                              #{s.numeroProgressivo}
+                            </span>
+                          )}
+                          <span>{s.cognome}</span>
                           <span className="font-normal text-zinc-300">{s.nome}</span>
+                          {isAdmin && s.categoriaSocio && (
+                            <span className="text-[11px] font-medium px-1.5 py-0.5 bg-[#0e1015] border border-[#2d3240] text-zinc-300 rounded">
+                              {s.categoriaSocio}
+                            </span>
+                          )}
                         </div>
                         <div className="mt-0.5 font-mono text-xs text-zinc-300 tabular-nums break-all">
                           {s.cf}
+                          {isAdmin && s.numeroTessera ? ` · Tessera ${s.numeroTessera}` : ''}
                         </div>
                       </div>
                     </div>
 
                     {isAdmin && (
-                      <div className="text-right text-xs tabular-nums shrink-0">
-                        {s.quotaPagata ? (
-                          <span className="text-emerald-400 font-medium">
-                            Pagata ·{' '}
-                            {(typeof s.importoPagato === 'number'
-                              ? s.importoPagato
-                              : associationSettings.costoTessera
-                            )
-                              .toFixed(2)
-                              .replace('.', ',')}{' '}
-                            €
+                      <div className="text-right text-xs tabular-nums shrink-0 space-y-1">
+                        <div>
+                          {s.quotaPagata ? (
+                            <span className="text-emerald-400 font-medium">
+                              Pagata ·{' '}
+                              {(typeof s.importoPagato === 'number'
+                                ? s.importoPagato
+                                : associationSettings.costoTessera
+                              )
+                                .toFixed(2)
+                                .replace('.', ',')}{' '}
+                              €
+                            </span>
+                          ) : (
+                            <span className="text-amber-400 font-medium">
+                              Da incassare
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={togglingTesseraId === s.id}
+                          onClick={() => void handleToggleTesseraFatta(s)}
+                          className={`inline-flex items-center justify-end gap-1.5 min-h-[28px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                            s.tesseraFatta
+                              ? 'text-emerald-400 hover:text-emerald-300'
+                              : 'text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          {togglingTesseraId === s.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                          ) : s.tesseraFatta ? (
+                            <CheckSquare className="w-3.5 h-3.5 shrink-0" />
+                          ) : (
+                            <Square className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          <span>
+                            {s.tesseraFatta ? 'Tessera fatta' : 'Tessera da fare'}
                           </span>
-                        ) : (
-                          <span className="text-amber-400 font-medium">
-                            Da incassare
-                          </span>
-                        )}
+                        </button>
                       </div>
                     )}
                   </div>
@@ -671,6 +1570,16 @@ export function LineupArchivio({
                     <span className="font-mono tabular-nums">
                       {s.data_registrazione}
                     </span>
+                    {!cessato && (
+                      <>
+                        <span className="text-zinc-600" aria-hidden="true">
+                          ·
+                        </span>
+                        <span className="font-mono tabular-nums text-zinc-300">
+                          Scade {expiry.expiryFormatted}
+                        </span>
+                      </>
+                    )}
                     {s.email && (
                       <>
                         <span className="text-zinc-600" aria-hidden="true">
@@ -680,6 +1589,55 @@ export function LineupArchivio({
                       </>
                     )}
                   </div>
+
+                  {(birth.dataNascita || birth.luogoNascita) && (
+                    <div className="text-xs text-zinc-400">
+                      Nascita:{' '}
+                      <span className="text-zinc-300">
+                        {[birth.luogoNascita, birth.dataNascita]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </span>
+                    </div>
+                  )}
+
+                  {isAdmin && (s.dataAmmissione || s.estremiDelibera) && (
+                    <div className="text-xs text-zinc-400">
+                      Ammissione:{' '}
+                      <span className="text-zinc-300">
+                        {s.dataAmmissione || '—'}
+                        {s.estremiDelibera ? ` · ${s.estremiDelibera}` : ''}
+                      </span>
+                    </div>
+                  )}
+
+                  {cessato && (
+                    <div className="text-xs font-medium text-rose-400 flex items-center gap-1.5">
+                      <UserMinus className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        Cessato{s.dataCessazione ? ` il ${s.dataCessazione}` : ''}
+                        {s.causaCessazione ? ` · ${s.causaCessazione}` : ''}
+                      </span>
+                    </div>
+                  )}
+
+                  {showWarning && (
+                    <div
+                      className={`flex items-center gap-1.5 text-xs font-medium tabular-nums ${
+                        expiry.status === 'expired'
+                          ? 'text-red-400'
+                          : expiry.status === 'warning_10d'
+                          ? 'text-amber-400'
+                          : 'text-zinc-200'
+                      }`}
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {expiry.shortLabel}
+                        {!isAdmin ? ' · Passa in Reception per il rinnovo' : ''}
+                      </span>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2">
                     <button
@@ -692,20 +1650,41 @@ export function LineupArchivio({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setCodeModal({ socio: s, mode: 'qr' })}
-                      className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-[#2d3240] text-xs font-medium rounded-md transition-colors cursor-pointer"
+                      onClick={() =>
+                        isAdmin
+                          ? setAdminQrSocio(s)
+                          : setCodeModal({ socio: s, mode: 'qr' })
+                      }
+                      className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                        isAdmin && s.tesseraQrImage
+                          ? 'border-emerald-500/50'
+                          : 'border-[#2d3240]'
+                      }`}
                     >
-                      <QrCode className="w-3.5 h-3.5 text-amber-400" />
-                      QR Code
+                      <QrCode
+                        className={`w-3.5 h-3.5 ${
+                          isAdmin && s.tesseraQrImage
+                            ? 'text-emerald-400'
+                            : 'text-amber-400'
+                        }`}
+                      />
+                      <span>
+                        QR Code{isAdmin && s.tesseraQrImage ? ' ✓' : ''}
+                      </span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => void generaSocioPDF(s, associationSettings)}
-                      className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                      disabled={downloadingPdfId === s.id}
+                      onClick={() => void handleDownloadSocioPdf(s)}
+                      className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-semibold rounded-md transition-colors cursor-pointer disabled:cursor-not-allowed ${
                         isAdmin ? '' : 'col-span-2 sm:col-span-1'
                       }`}
                     >
-                      <FileDown className="w-3.5 h-3.5" />
+                      {downloadingPdfId === s.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <FileDown className="w-3.5 h-3.5" />
+                      )}
                       PDF
                     </button>
                     {isAdmin && (
@@ -721,16 +1700,29 @@ export function LineupArchivio({
                         <button
                           type="button"
                           onClick={() => onEditSocio(s)}
-                          className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-[#2d3240] text-xs font-medium rounded-md transition-colors cursor-pointer"
+                          className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-[#2d3240] text-xs font-medium rounded-md transition-colors cursor-pointer"
                         >
                           <Pencil className="w-3.5 h-3.5 text-amber-400" />
                           Modifica
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openCessazioneModal(s)}
+                          className={`col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 border text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                            cessato
+                              ? 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-300'
+                              : 'bg-zinc-800 hover:bg-zinc-700 border-[#2d3240] text-zinc-200'
+                          }`}
+                        >
+                          <UserMinus className="w-3.5 h-3.5 text-rose-400" />
+                          {cessato ? 'Storico cessazione' : 'Cessazione'}
                         </button>
                       </>
                     )}
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
 
             {/* Desktop (>= lg): Zero-scroll compact table */}
@@ -750,8 +1742,8 @@ export function LineupArchivio({
                       </th>
                     )}
                     <th className="py-3 px-2.5">Socio &amp; Codice Fiscale</th>
-                    <th className="py-3 px-2.5 w-[175px]">Contatti</th>
-                    {isAdmin && <th className="py-3 px-2.5 w-[115px]">Quota</th>}
+                    <th className="py-3 px-2.5 w-[170px]">Contatti</th>
+                    {isAdmin && <th className="py-3 px-2.5 w-[138px]">Stato</th>}
                     <th
                       className={`py-3 pl-1.5 pr-3 text-right ${
                         isAdmin ? 'w-[395px] xl:w-[425px]' : 'w-[245px]'
@@ -762,10 +1754,24 @@ export function LineupArchivio({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#272b36] text-sm">
-                  {pagedSoci.map((s) => (
+                  {pagedSoci.map((s) => {
+                    const cessato = isSocioCessato(s);
+                    const birth = getSocioBirthInfo(s);
+                    const expiry =
+                      expiryById.get(s.id) ?? getMembershipExpiryInfo(s);
+                    const showWarning =
+                      !cessato &&
+                      (expiry.status === 'expired' ||
+                        expiry.status === 'warning_10d' ||
+                        (isAdmin && expiry.status === 'expiring_30d'));
+                    return (
                     <tr
                       key={s.id}
-                      className="hover:bg-zinc-800/35 transition-colors"
+                      className={`transition-colors ${
+                        cessato
+                          ? 'bg-zinc-900/45 hover:bg-zinc-900/70'
+                          : 'hover:bg-zinc-800/35'
+                      }`}
                     >
                       {isAdmin && (
                         <td className="py-3 pl-4 pr-1.5 align-middle">
@@ -779,17 +1785,91 @@ export function LineupArchivio({
                         </td>
                       )}
                       <td className="py-3 px-2.5 align-middle min-w-0">
-                        <div className="font-medium text-zinc-100 truncate">
-                          <span>{s.cognome}</span>{' '}
-                          <span className="font-normal text-zinc-300">{s.nome}</span>
+                        <div className="font-medium text-zinc-100 truncate flex items-center gap-1.5">
+                          {isAdmin && typeof s.numeroProgressivo === 'number' && (
+                            <span className="font-mono text-xs text-amber-400 tabular-nums shrink-0">
+                              #{s.numeroProgressivo}
+                            </span>
+                          )}
+                          <span className="truncate">
+                            <span>{s.cognome}</span>{' '}
+                            <span className="font-normal text-zinc-300">{s.nome}</span>
+                          </span>
+                          {isAdmin && s.categoriaSocio && (
+                            <span className="text-[11px] font-medium px-1.5 py-0.5 bg-[#0e1015] border border-[#2d3240] text-zinc-300 rounded shrink-0">
+                              {s.categoriaSocio}
+                            </span>
+                          )}
                         </div>
-                        <div className="mt-0.5 flex items-center gap-1.5 text-xs text-zinc-400 font-mono tabular-nums">
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-zinc-400 font-mono tabular-nums">
                           <span className="text-zinc-300">{s.cf}</span>
+                          {isAdmin && s.numeroTessera && (
+                            <>
+                              <span className="text-zinc-600" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="text-zinc-300">
+                                T.{s.numeroTessera}
+                              </span>
+                            </>
+                          )}
                           <span className="text-zinc-600" aria-hidden="true">
                             ·
                           </span>
                           <span>{s.data_registrazione}</span>
+                          {!cessato && (
+                            <>
+                              <span className="text-zinc-600" aria-hidden="true">
+                                ·
+                              </span>
+                              <span className="text-zinc-300">
+                                Scade {expiry.expiryFormatted}
+                              </span>
+                            </>
+                          )}
                         </div>
+                        {(birth.dataNascita ||
+                          birth.luogoNascita ||
+                          (isAdmin && (s.dataAmmissione || s.estremiDelibera))) && (
+                          <div className="mt-0.5 text-[11px] text-zinc-400 truncate">
+                            {[
+                              birth.luogoNascita || birth.dataNascita
+                                ? `Nato: ${[birth.luogoNascita, birth.dataNascita]
+                                    .filter(Boolean)
+                                    .join(' · ')}`
+                                : '',
+                              isAdmin && s.dataAmmissione
+                                ? `Amm. ${s.dataAmmissione}`
+                                : '',
+                              isAdmin && s.estremiDelibera ? s.estremiDelibera : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        )}
+                        {cessato && (
+                          <div className="mt-1 inline-flex items-center gap-1 text-xs font-medium text-rose-400">
+                            <UserMinus className="w-3 h-3 shrink-0" />
+                            <span>
+                              Cessato{s.dataCessazione ? ` ${s.dataCessazione}` : ''}
+                              {s.causaCessazione ? ` · ${s.causaCessazione}` : ''}
+                            </span>
+                          </div>
+                        )}
+                        {showWarning && (
+                          <div
+                            className={`mt-1 inline-flex items-center gap-1 text-xs font-medium tabular-nums ${
+                              expiry.status === 'expired'
+                                ? 'text-red-400'
+                                : expiry.status === 'warning_10d'
+                                ? 'text-amber-400'
+                                : 'text-zinc-300'
+                            }`}
+                          >
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            <span>{expiry.shortLabel}</span>
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-2.5 align-middle min-w-0">
                         <div className="font-mono text-xs text-zinc-200 tabular-nums truncate">
@@ -804,29 +1884,66 @@ export function LineupArchivio({
                       </td>
                       {isAdmin && (
                         <td className="py-3 px-2.5 align-middle text-xs tabular-nums">
-                          {s.quotaPagata ? (
-                            <div>
-                              <div className="text-emerald-400 font-medium truncate">
-                                Pagata ·{' '}
-                                {(typeof s.importoPagato === 'number'
-                                  ? s.importoPagato
-                                  : associationSettings.costoTessera
-                                )
-                                  .toFixed(2)
-                                  .replace('.', ',')}{' '}
-                                €
-                              </div>
-                              {s.numeroRicevuta && (
-                                <div className="mt-0.5 font-mono text-[11px] text-zinc-400 truncate">
-                                  Ric. {s.numeroRicevuta}
+                          <div className="space-y-1">
+                            {s.quotaPagata ? (
+                              <div>
+                                <div className="text-emerald-400 font-medium truncate">
+                                  Pagata ·{' '}
+                                  {(typeof s.importoPagato === 'number'
+                                    ? s.importoPagato
+                                    : associationSettings.costoTessera
+                                  )
+                                    .toFixed(2)
+                                    .replace('.', ',')}{' '}
+                                  €
                                 </div>
+                                {s.numeroRicevuta && (
+                                  <div className="mt-0.5 font-mono text-[11px] text-zinc-400 truncate">
+                                    Ric. {s.numeroRicevuta}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="text-amber-400 font-medium">
+                                Da incassare
+                              </div>
+                            )}
+                            <button
+                              type="button"
+                              disabled={togglingTesseraId === s.id}
+                              onClick={() => void handleToggleTesseraFatta(s)}
+                              className={`inline-flex items-center gap-1.5 font-medium transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                                s.tesseraFatta
+                                  ? 'text-emerald-400 hover:text-emerald-300'
+                                  : 'text-zinc-400 hover:text-zinc-200'
+                              }`}
+                            >
+                              {togglingTesseraId === s.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                              ) : s.tesseraFatta ? (
+                                <CheckSquare className="w-3.5 h-3.5 shrink-0" />
+                              ) : (
+                                <Square className="w-3.5 h-3.5 shrink-0" />
                               )}
+                              <span>
+                                {s.tesseraFatta ? 'Tessera fatta' : 'Tessera da fare'}
+                              </span>
+                            </button>
+                            <div>
+                              <button
+                                type="button"
+                                onClick={() => openCessazioneModal(s)}
+                                className={`inline-flex items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                                  cessato
+                                    ? 'text-rose-400 hover:text-rose-300'
+                                    : 'text-zinc-500 hover:text-rose-300'
+                                }`}
+                              >
+                                <UserMinus className="w-3 h-3 shrink-0" />
+                                <span>{cessato ? 'Gestisci cessazione' : 'Registra cessazione'}</span>
+                              </button>
                             </div>
-                          ) : (
-                            <span className="text-amber-400 font-medium">
-                              Da incassare
-                            </span>
-                          )}
+                          </div>
                         </td>
                       )}
                       <td className="py-3 pl-1.5 pr-3 align-middle text-right">
@@ -841,20 +1958,47 @@ export function LineupArchivio({
                           </button>
                           <button
                             type="button"
-                            onClick={() => setCodeModal({ socio: s, mode: 'qr' })}
-                            className="inline-flex items-center gap-1 px-2 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-[#2d3240] text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                            onClick={() =>
+                              isAdmin
+                                ? setAdminQrSocio(s)
+                                : setCodeModal({ socio: s, mode: 'qr' })
+                            }
+                            title={
+                              isAdmin
+                                ? s.tesseraQrImage
+                                  ? 'Aggiorna o gestisci QR Code da PDF'
+                                  : 'Seleziona QR Code da pagina PDF'
+                                : 'Visualizza QR Code'
+                            }
+                            className={`inline-flex items-center gap-1 px-2 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                              isAdmin && s.tesseraQrImage
+                                ? 'border-emerald-500/50'
+                                : 'border-[#2d3240]'
+                            }`}
                           >
-                            <QrCode className="w-3.5 h-3.5 text-amber-400" />
+                            <QrCode
+                              className={`w-3.5 h-3.5 ${
+                                isAdmin && s.tesseraQrImage
+                                  ? 'text-emerald-400'
+                                  : 'text-amber-400'
+                              }`}
+                            />
                             <span>
                               QR<span className="hidden xl:inline"> Code</span>
+                              {isAdmin && s.tesseraQrImage ? ' ✓' : ''}
                             </span>
                           </button>
                           <button
                             type="button"
-                            onClick={() => void generaSocioPDF(s, associationSettings)}
-                            className="inline-flex items-center gap-1 px-2 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                            disabled={downloadingPdfId === s.id}
+                            onClick={() => void handleDownloadSocioPdf(s)}
+                            className="inline-flex items-center gap-1 px-2 py-1.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-semibold rounded-md transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
                           >
-                            <FileDown className="w-3.5 h-3.5" />
+                            {downloadingPdfId === s.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <FileDown className="w-3.5 h-3.5" />
+                            )}
                             PDF
                           </button>
                           {isAdmin && (
@@ -880,7 +2024,8 @@ export function LineupArchivio({
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -957,6 +2102,7 @@ export function LineupArchivio({
           </>
         )}
       </div>
+      )}
 
       {/* Inline Delete Confirmation Modal */}
       {confirmDeleteOpen && (
@@ -1098,7 +2244,9 @@ export function LineupArchivio({
                     : 'Codice a Barre Socio'}
                 </h2>
                 <p className="text-xs text-zinc-400 mt-0.5">
-                  Scansionabile in Reception per identificazione tramite Codice Fiscale
+                  {codeModal.mode === 'qr'
+                    ? 'QR Code ufficiale assegnato alla tessera dalla Reception'
+                    : 'Scansionabile in Reception per identificazione tramite Codice Fiscale'}
                 </p>
               </div>
               <button
@@ -1116,6 +2264,8 @@ export function LineupArchivio({
                 cf={codeModal.socio.cf}
                 memberName={`${codeModal.socio.cognome} ${codeModal.socio.nome}`}
                 mode={codeModal.mode}
+                customQrDataUrl={codeModal.socio.tesseraQrImage}
+                customQrText={codeModal.socio.tesseraQrText}
               />
             </div>
 
@@ -1130,6 +2280,26 @@ export function LineupArchivio({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Admin PDF QR Selector Modal */}
+      {isAdmin && adminQrSocio && (
+        <AdminQrPdfModal
+          socio={adminQrSocio}
+          cachedPdfFile={cachedPdfFile}
+          onCachePdfFile={setCachedPdfFile}
+          onClose={() => setAdminQrSocio(null)}
+          onUpdated={(updatedFields) => {
+            setCfLookupResults((prev) =>
+              prev.map((item) =>
+                item.id === adminQrSocio.id
+                  ? { ...item, ...updatedFields }
+                  : item
+              )
+            );
+          }}
+          onNotify={onNotify}
+        />
       )}
 
       {/* Admin Receipt (Ricevuta) Modal */}
@@ -1272,6 +2442,249 @@ export function LineupArchivio({
                   {ricevutaSocio.quotaPagata
                     ? 'Aggiorna e Scarica PDF'
                     : 'Registra pagamento e Scarica PDF'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Admin Renewal Confirmation Modal */}
+      {isAdmin && renewModalSocio && (() => {
+        const currentExpiry =
+          expiryById.get(renewModalSocio.id) ??
+          getMembershipExpiryInfo(renewModalSocio);
+        const today = new Date();
+        const todayStr = formatItalianDate(today);
+        const nextExpiryStr = formatItalianDate(
+          new Date(today.getFullYear(), today.getMonth(), today.getDate() + 365)
+        );
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          >
+            <div className="max-w-lg w-full bg-[#171a21] border border-[#272b36] rounded-xl p-6 space-y-5">
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <h2 className="text-lg font-semibold text-zinc-100">
+                    Rinnova Tessera ACSI (+365 giorni)
+                  </h2>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    {renewModalSocio.cognome} {renewModalSocio.nome} ·{' '}
+                    <span className="font-mono">{renewModalSocio.cf}</span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isRenewing}
+                  onClick={() => setRenewModalSocio(null)}
+                  aria-label="Chiudi rinnovo"
+                  className="text-zinc-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="bg-[#0e1015] border border-[#272b36] rounded-lg p-4 space-y-2 text-xs text-zinc-300 tabular-nums">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-zinc-400">Scadenza attuale</span>
+                  <span className="font-mono text-zinc-200">
+                    {currentExpiry.expiryFormatted} · {currentExpiry.shortLabel}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-zinc-400">Nuova decorrenza</span>
+                  <span className="font-mono text-emerald-400 font-medium">
+                    {todayStr} → scade {nextExpiryStr}
+                  </span>
+                </div>
+              </div>
+
+              <p className="text-xs text-zinc-400 leading-relaxed">
+                Confermando, la data di registrazione viene aggiornata a oggi e la
+                quota associativa viene impostata come &quot;Da incassare&quot; per
+                il nuovo anno.
+              </p>
+
+              {renewError && (
+                <p className="text-xs text-red-400">{renewError}</p>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-[#272b36]">
+                <button
+                  type="button"
+                  disabled={isRenewing}
+                  onClick={() => setRenewModalSocio(null)}
+                  className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-sm font-medium rounded-lg transition-colors cursor-pointer"
+                >
+                  Annulla
+                </button>
+                <button
+                  type="button"
+                  disabled={isRenewing}
+                  onClick={() => void handleRenewSocio(false)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-zinc-800 hover:bg-zinc-700 border border-[#2d3240] text-zinc-100 text-sm font-medium rounded-lg transition-colors cursor-pointer"
+                >
+                  {isRenewing && <Loader2 className="w-4 h-4 animate-spin" />}
+                  Solo rinnovo
+                </button>
+                <button
+                  type="button"
+                  disabled={isRenewing}
+                  onClick={() => void handleRenewSocio(true)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-amber-500 hover:bg-amber-400 text-zinc-950 text-sm font-semibold rounded-lg transition-colors cursor-pointer"
+                >
+                  {isRenewing ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Receipt className="w-4 h-4" />
+                  )}
+                  Rinnova e registra ricevuta
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+      {/* Admin Cessation (Storico RUNTS) Modal */}
+      {isAdmin && cessazioneSocio && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+        >
+          <div className="max-w-lg w-full bg-[#171a21] border border-[#272b36] rounded-xl p-6 space-y-5 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 className="text-lg font-semibold text-zinc-100">
+                  Cessazione Socio (Conservazione Storico)
+                </h2>
+                <p className="text-xs text-zinc-400 mt-0.5">
+                  {typeof cessazioneSocio.numeroProgressivo === 'number'
+                    ? `#${cessazioneSocio.numeroProgressivo} · `
+                    : ''}
+                  {cessazioneSocio.cognome} {cessazioneSocio.nome} ·{' '}
+                  <span className="font-mono">{cessazioneSocio.cf}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingCessazione}
+                onClick={() => setCessazioneSocio(null)}
+                aria-label="Chiudi cessazione"
+                className="text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-[#0e1015] border border-[#272b36] rounded-lg p-3.5 text-xs text-zinc-400 leading-relaxed">
+              Ai sensi dell&apos;art. 15 D.Lgs. 117/2017 (RUNTS), il socio cessato
+              non viene cancellato dal Libro Soci né rinumerato: vengono registrati
+              data e causa di cessazione mantenendo l&apos;intero storico.
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="cessazioneDataModal"
+                  className="block text-xs font-medium text-zinc-300 mb-1"
+                >
+                  Data cessazione
+                </label>
+                <input
+                  id="cessazioneDataModal"
+                  type="text"
+                  maxLength={20}
+                  value={cessazioneData}
+                  onChange={(e) => setCessazioneData(e.target.value)}
+                  placeholder="01/12/2026"
+                  className="w-full px-3 py-2 bg-[#0e1015] border border-[#2d3240] rounded-lg text-sm font-mono tabular-nums text-zinc-100 focus:outline-none focus:border-amber-500"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="cessazioneCausaModal"
+                  className="block text-xs font-medium text-zinc-300 mb-1"
+                >
+                  Causa cessazione
+                </label>
+                <input
+                  id="cessazioneCausaModal"
+                  type="text"
+                  maxLength={120}
+                  list="modal-cause-cessazione"
+                  value={cessazioneCausa}
+                  onChange={(e) => setCessazioneCausa(e.target.value)}
+                  placeholder="Dimissioni volontarie..."
+                  className="w-full px-3 py-2 bg-[#0e1015] border border-[#2d3240] rounded-lg text-sm text-zinc-100 focus:outline-none focus:border-amber-500"
+                />
+                <datalist id="modal-cause-cessazione">
+                  {STANDARD_CAUSE_CESSAZIONE.map((c) => (
+                    <option key={c} value={c} />
+                  ))}
+                </datalist>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {STANDARD_CAUSE_CESSAZIONE.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  onClick={() => setCessazioneCausa(c)}
+                  className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer ${
+                    cessazioneCausa === c
+                      ? 'bg-rose-500/20 border-rose-500/50 text-rose-200'
+                      : 'bg-[#0e1015] border-[#2d3240] text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  {c}
+                </button>
+              ))}
+            </div>
+
+            {cessazioneError && (
+              <p className="text-xs text-red-400">{cessazioneError}</p>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#272b36]">
+              <div>
+                {isSocioCessato(cessazioneSocio) && (
+                  <button
+                    type="button"
+                    disabled={isSavingCessazione}
+                    onClick={() => void handleRiattivaSocio()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-300 hover:text-emerald-200 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 rounded-lg transition-colors cursor-pointer"
+                  >
+                    <UserCheck className="w-3.5 h-3.5" />
+                    Riattiva socio
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isSavingCessazione}
+                  onClick={() => setCessazioneSocio(null)}
+                  className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-sm font-medium rounded-lg transition-colors cursor-pointer"
+                >
+                  Annulla
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingCessazione}
+                  onClick={() => void handleSaveCessazione()}
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer"
+                >
+                  {isSavingCessazione ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <UserMinus className="w-4 h-4" />
+                  )}
+                  Registra nello storico
                 </button>
               </div>
             </div>

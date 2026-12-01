@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { CfBarcode } from './components/CfBarcode';
+import { LibroSociView } from './components/LibroSociView';
 import { LineupArchivio } from './components/LineupArchivio';
 import { SocioForm } from './components/SocioForm';
 import {
@@ -36,7 +37,7 @@ import type { AssociationSettings, Socio } from './types';
 import { getMembershipExpiryInfo } from './utils/membershipExpiry';
 import { generaSocioPDF } from './utils/pdfGenerator';
 
-type ActiveTab = 'form' | 'archivio';
+type ActiveTab = 'form' | 'archivio' | 'libroSoci';
 
 const INITIAL_ADMIN_LIMIT = 50;
 const ADMIN_LOAD_STEP = 50;
@@ -152,7 +153,7 @@ export default function App() {
   }, [authReady, user, admin]);
 
   useEffect(() => {
-    if (activeTab === 'archivio' && admin) {
+    if ((activeTab === 'archivio' || activeTab === 'libroSoci') && admin) {
       void refreshTotalSociCount();
     }
   }, [activeTab, admin, refreshTotalSociCount]);
@@ -162,7 +163,7 @@ export default function App() {
       authReady &&
       Boolean(user) &&
       Boolean(user?.emailVerified) &&
-      (!admin || activeTab === 'archivio');
+      (!admin || activeTab === 'archivio' || activeTab === 'libroSoci');
 
     if (!shouldLoadForUser || !user) {
       if (!user || !user.emailVerified) {
@@ -350,6 +351,14 @@ export default function App() {
         setAuthError(
           'Il browser ha bloccato la finestra di accesso Google. Consenti i popup e riprova.'
         );
+      } else if (code === 'auth/web-storage-unsupported') {
+        setAuthError(
+          'I cookie o l’archiviazione locale del browser sono bloccati. Abilita i cookie per accedere con Google.'
+        );
+      } else if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          'Dominio non ancora autorizzato in Firebase Authentication. Riprova dall’indirizzo ufficiale dell’app.'
+        );
       } else if (code === 'auth/network-request-failed') {
         setAuthError(
           'Errore di rete durante l’accesso con Google. Controlla la connessione e riprova.'
@@ -413,16 +422,21 @@ export default function App() {
       {/* Top Bar Contract: 3 zones separated by gap-8 on desktop, compact single row on mobile */}
       <header className="border-b border-[#272b36] bg-[#13161c]">
         <div className="max-w-[1220px] mx-auto px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between gap-2 sm:gap-8">
-          {/* Zone 1: Single-element brand wordmark */}
+          {/* Zone 1: Brand logo */}
           <a
             href="#top"
             onClick={(e) => {
               e.preventDefault();
               setActiveTab('form');
             }}
-            className="font-display text-sm sm:text-lg font-bold tracking-tight text-amber-400 whitespace-nowrap shrink-0"
+            aria-label="APS DIS_ASTER — Torna al modulo"
+            className="inline-flex items-center shrink-0"
           >
-            APS DIS_ASTER
+            <img
+              src={`${import.meta.env.BASE_URL}assets/aistudio/image_1f59cba4_f2cd140f.jpg`}
+              alt="APS DIS_ASTER"
+              className="h-7 sm:h-9 w-auto max-w-[130px] sm:max-w-[175px] object-contain mix-blend-lighten select-none"
+            />
           </a>
 
           {/* Zone 2: Concise single-line navigation links */}
@@ -452,6 +466,19 @@ export default function App() {
                 }`}
               >
                 {admin ? 'Lineup' : 'Tessere'}
+              </button>
+            )}
+            {user && admin && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('libroSoci')}
+                className={`py-1.5 border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  activeTab === 'libroSoci'
+                    ? 'border-amber-400 text-zinc-100'
+                    : 'border-transparent text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                Libro Soci
               </button>
             )}
           </nav>
@@ -732,6 +759,24 @@ export default function App() {
             onSaved={handleSaved}
             onNotify={(message) => setToast({ message })}
             onSignIn={handleSignIn}
+          />
+        ) : user && admin && activeTab === 'libroSoci' ? (
+          <LibroSociView
+            soci={soci}
+            totalCount={Math.max(totalSociCount ?? 0, soci.length)}
+            hasMoreOnServer={
+              loadedLimit !== null &&
+              totalSociCount !== null &&
+              soci.length < totalSociCount
+            }
+            loading={loadingSoci}
+            error={sociError}
+            associationSettings={associationSettings}
+            onEditSocio={handleEditSocio}
+            onLoadAll={() => setLoadedLimit(null)}
+            onExportAll={fetchAllSociForExport}
+            onGoToLineup={() => setActiveTab('archivio')}
+            onNotify={(message) => setToast({ message })}
           />
         ) : user ? (
           <LineupArchivio

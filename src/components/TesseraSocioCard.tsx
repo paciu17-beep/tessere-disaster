@@ -24,6 +24,7 @@ interface TesseraSocioCardProps {
 const BANCOMAT_WIDTH_PX = 1011;
 const BANCOMAT_HEIGHT_PX = 638;
 const PIXELS_PER_METER_300_DPI = 11811; // Math.round(300 / 0.0254)
+export const DISASTER_LOGO_URL = `${import.meta.env.BASE_URL}assets/aistudio/image_1f59cba4_f2cd140f.jpg`;
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -94,86 +95,70 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
-function drawDisasterLogoOnCanvas(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  size: number
-) {
-  ctx.save();
-  drawRoundedRect(ctx, x, y, size, size, size * 0.22);
-  ctx.fillStyle = '#1b1f29';
-  ctx.fill();
-  ctx.lineWidth = 2.5;
-  ctx.strokeStyle = '#f59e0b';
-  ctx.stroke();
-
-  const cx = x + size / 2;
-  const cy = y + size / 2;
-  const rOuter = size * 0.34;
-  const rInner = size * 0.14;
-
-  ctx.beginPath();
-  for (let i = 0; i < 8; i++) {
-    const angle = (i * Math.PI) / 4 - Math.PI / 2;
-    const rad = i % 2 === 0 ? rOuter : rInner;
-    const px = cx + Math.cos(angle) * rad;
-    const py = cy + Math.sin(angle) * rad;
-    if (i === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
-  }
-  ctx.closePath();
-  ctx.fillStyle = '#f59e0b';
-  ctx.fill();
-
-  ctx.beginPath();
-  ctx.moveTo(cx, cy - size * 0.11);
-  ctx.lineTo(cx + size * 0.11, cy);
-  ctx.lineTo(cx, cy + size * 0.11);
-  ctx.lineTo(cx - size * 0.11, cy);
-  ctx.closePath();
-  ctx.fillStyle = '#13161c';
-  ctx.fill();
-  ctx.restore();
-}
-
-function loadImageElement(src: string): Promise<HTMLImageElement | null> {
+function loadImageElement(
+  src: string,
+  timeoutMs = 4000
+): Promise<HTMLImageElement | null> {
+  if (!src) return Promise.resolve(null);
   return new Promise((resolve) => {
+    let settled = false;
     const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
+    if (
+      typeof window !== 'undefined' &&
+      /^https?:\/\//i.test(src) &&
+      !src.startsWith(window.location.origin)
+    ) {
+      img.crossOrigin = 'anonymous';
+    }
+
+    const finish = (result: HTMLImageElement | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      img.onload = null;
+      img.onerror = null;
+      resolve(result);
+    };
+
+    const timer = window.setTimeout(() => finish(null), timeoutMs);
+
+    img.onload = () => {
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+        finish(img);
+      } else {
+        finish(null);
+      }
+    };
+    img.onerror = () => finish(null);
     img.src = src;
   });
 }
 
+function triggerFileDownload(href: string, fileName: string, isObjectUrl: boolean): void {
+  const link = document.createElement('a');
+  link.href = href;
+  link.download = fileName;
+  link.rel = 'noopener';
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  if (isObjectUrl) {
+    setTimeout(() => URL.revokeObjectURL(href), 40_000);
+  }
+}
+
 export function DisasterLogoMark({
-  className = 'w-7 h-7',
+  className = 'h-8 w-auto',
 }: {
   className?: string;
 }) {
   return (
-    <svg
-      viewBox="0 0 48 48"
-      fill="none"
-      aria-hidden="true"
-      className={className}
-    >
-      <rect
-        x="1.5"
-        y="1.5"
-        width="45"
-        height="45"
-        rx="10"
-        fill="#1b1f29"
-        stroke="#f59e0b"
-        strokeWidth="2.2"
-      />
-      <path
-        d="M24 8.5L27.8 18.2L38.2 14.8L31.4 24L38.2 33.2L27.8 29.8L24 39.5L20.2 29.8L9.8 33.2L16.6 24L9.8 14.8L20.2 18.2L24 8.5Z"
-        fill="#f59e0b"
-      />
-      <path d="M24 19L29 24L24 29L19 24L24 19Z" fill="#13161c" />
-    </svg>
+    <img
+      src={DISASTER_LOGO_URL}
+      alt="DIS_ASTER APS"
+      className={`object-contain mix-blend-lighten select-none ${className}`}
+    />
   );
 }
 
@@ -181,6 +166,14 @@ export async function downloadTesseraSocioPng(
   socio: Socio,
   expiry: MembershipExpiryInfo
 ): Promise<void> {
+  // Best-effort font load wait (capped so slow/offline devices never stall)
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await Promise.race([
+      document.fonts.ready.catch(() => undefined),
+      new Promise((resolve) => setTimeout(resolve, 400)),
+    ]);
+  }
+
   const width = BANCOMAT_WIDTH_PX;
   const height = BANCOMAT_HEIGHT_PX;
   const canvas = document.createElement('canvas');
@@ -209,22 +202,43 @@ export async function downloadTesseraSocioPng(
   ctx.fillRect(0, 0, width, 10);
   ctx.restore();
 
-  // Header: DIS_ASTER APS Logo + Title
-  drawDisasterLogoOnCanvas(ctx, 42, 40, 74);
+  // Header: DIS_ASTER APS Logo + Subtitle
+  const logoImg = await loadImageElement(DISASTER_LOGO_URL);
+  if (logoImg) {
+    const maxLogoW = 360;
+    const maxLogoH = 68;
+    const scale = Math.min(
+      maxLogoW / logoImg.naturalWidth,
+      maxLogoH / logoImg.naturalHeight
+    );
+    const targetLogoW = Math.round(logoImg.naturalWidth * scale);
+    const targetLogoH = Math.round(logoImg.naturalHeight * scale);
+    const logoY = 28 + Math.round((maxLogoH - targetLogoH) / 2);
 
-  ctx.fillStyle = '#fbbf24';
-  ctx.font = '700 32px Outfit, "DM Sans", sans-serif';
-  ctx.textBaseline = 'top';
-  ctx.fillText('DIS_ASTER APS', 134, 42);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighten';
+    ctx.drawImage(logoImg, 42, logoY, targetLogoW, targetLogoH);
+    ctx.restore();
 
-  ctx.fillStyle = '#e4e4e7';
-  ctx.font = '500 18px "DM Sans", sans-serif';
-  ctx.fillText('Tessera Socio ACSI · 365 giorni', 134, 84);
+    ctx.fillStyle = '#e4e4e7';
+    ctx.font = '500 18px "DM Sans", sans-serif';
+    ctx.textBaseline = 'top';
+    ctx.fillText('Tessera Socio ACSI · 365 giorni', 42, 104);
+  } else {
+    ctx.fillStyle = '#fbbf24';
+    ctx.font = '700 32px Outfit, "DM Sans", sans-serif';
+    ctx.textBaseline = 'top';
+    ctx.fillText('DIS_ASTER APS', 42, 42);
+
+    ctx.fillStyle = '#e4e4e7';
+    ctx.font = '500 18px "DM Sans", sans-serif';
+    ctx.fillText('Tessera Socio ACSI · 365 giorni', 42, 84);
+  }
 
   ctx.textAlign = 'right';
   ctx.fillStyle = '#a1a1aa';
   ctx.font = '500 16px "DM Sans", sans-serif';
-  ctx.fillText('Crema (CR) · CF 91046610191', width - 42, 48);
+  ctx.fillText('Crema (CR) · CF 91046610191', width - 42, 48, 360);
 
   ctx.fillStyle =
     expiry.status === 'expired'
@@ -240,7 +254,8 @@ export async function downloadTesseraSocioPng(
       ? expiry.shortLabel
       : 'Tessera attiva',
     width - 42,
-    78
+    78,
+    360
   );
 
   ctx.textAlign = 'left';
@@ -252,7 +267,9 @@ export async function downloadTesseraSocioPng(
   ctx.stroke();
 
   // Member data & Validity dates
-  const fullName = `${socio.cognome} ${socio.nome}`.trim() || 'SOCIO';
+  const fullName = `${socio.cognome || ''} ${socio.nome || ''}`.trim() || 'SOCIO';
+  const cleanCf = (socio.cf || '').trim().toUpperCase();
+
   ctx.fillStyle = '#a1a1aa';
   ctx.font = '500 16px "DM Sans", sans-serif';
   ctx.fillText('Socio intestatario', 42, 162);
@@ -264,7 +281,7 @@ export async function downloadTesseraSocioPng(
     ctx.font = `700 ${nameFontSize}px Outfit, "DM Sans", sans-serif`;
   }
   ctx.fillStyle = '#fafafa';
-  ctx.fillText(fullName, 42, 188);
+  ctx.fillText(fullName, 42, 188, 540);
 
   ctx.fillStyle = '#a1a1aa';
   ctx.font = '500 16px "DM Sans", sans-serif';
@@ -272,7 +289,7 @@ export async function downloadTesseraSocioPng(
 
   ctx.fillStyle = '#f4f4f5';
   ctx.font = '600 24px "JetBrains Mono", monospace';
-  ctx.fillText(socio.cf.trim().toUpperCase(), 42, 266);
+  ctx.fillText(cleanCf || '—', 42, 266, 520);
 
   ctx.textAlign = 'right';
   ctx.fillStyle = '#a1a1aa';
@@ -281,15 +298,15 @@ export async function downloadTesseraSocioPng(
 
   ctx.fillStyle = '#fbbf24';
   ctx.font = '700 24px "JetBrains Mono", monospace';
-  ctx.fillText(`Fino al ${expiry.expiryFormatted}`, width - 42, 192);
+  ctx.fillText(`Fino al ${expiry.expiryFormatted}`, width - 42, 192, 360);
 
   ctx.fillStyle = '#d4d4d8';
   ctx.font = '500 17px "JetBrains Mono", monospace';
-  ctx.fillText(`Emessa il ${expiry.registeredFormatted}`, width - 42, 234);
+  ctx.fillText(`Emessa il ${expiry.registeredFormatted}`, width - 42, 234, 360);
 
   ctx.fillStyle = '#a1a1aa';
   ctx.font = '400 15px "DM Sans", sans-serif';
-  ctx.fillText('Da mostrare in Reception DIS_ASTER', width - 42, 270);
+  ctx.fillText('Da mostrare in Reception DIS_ASTER', width - 42, 270, 360);
 
   ctx.textAlign = 'left';
 
@@ -302,26 +319,32 @@ export async function downloadTesseraSocioPng(
   ctx.fillStyle = '#ffffff';
   ctx.fill();
 
-  const cleanCf = socio.cf.trim().toUpperCase();
-
   ctx.textAlign = 'center';
   ctx.fillStyle = '#18181b';
   ctx.font = '600 20px "DM Sans", sans-serif';
-  ctx.fillText(fullName, width / 2, panelY + 20);
+  ctx.fillText(fullName, width / 2, panelY + 20, panelW - 48);
 
   const barcodeCanvas = document.createElement('canvas');
-  JsBarcode(barcodeCanvas, cleanCf, {
-    format: 'CODE128',
-    width: 2.4,
-    height: 92,
-    displayValue: true,
-    fontSize: 18,
-    font: 'monospace',
-    textMargin: 6,
-    margin: 6,
-    background: '#ffffff',
-    lineColor: '#09090b',
-  });
+  let barcodeReady = false;
+  if (cleanCf) {
+    try {
+      JsBarcode(barcodeCanvas, cleanCf, {
+        format: 'CODE128',
+        width: 2.4,
+        height: 92,
+        displayValue: true,
+        fontSize: 18,
+        font: 'monospace',
+        textMargin: 6,
+        margin: 6,
+        background: '#ffffff',
+        lineColor: '#09090b',
+      });
+      barcodeReady = barcodeCanvas.width > 0 && barcodeCanvas.height > 0;
+    } catch {
+      barcodeReady = false;
+    }
+  }
 
   const qrImg = socio.tesseraQrImage
     ? await loadImageElement(socio.tesseraQrImage)
@@ -329,17 +352,24 @@ export async function downloadTesseraSocioPng(
 
   const leftAreaCenterX = qrImg ? panelX + panelW * 0.34 : width / 2;
   const maxBarcodeW = qrImg ? panelW * 0.56 : panelW * 0.72;
-  const scale = Math.min(1, maxBarcodeW / barcodeCanvas.width);
-  const drawBarcodeW = barcodeCanvas.width * scale;
-  const drawBarcodeH = barcodeCanvas.height * scale;
 
-  ctx.drawImage(
-    barcodeCanvas,
-    leftAreaCenterX - drawBarcodeW / 2,
-    panelY + 64,
-    drawBarcodeW,
-    drawBarcodeH
-  );
+  if (barcodeReady) {
+    const scale = Math.min(1, maxBarcodeW / barcodeCanvas.width);
+    const drawBarcodeW = barcodeCanvas.width * scale;
+    const drawBarcodeH = barcodeCanvas.height * scale;
+
+    ctx.drawImage(
+      barcodeCanvas,
+      leftAreaCenterX - drawBarcodeW / 2,
+      panelY + 64,
+      drawBarcodeW,
+      drawBarcodeH
+    );
+  } else {
+    ctx.fillStyle = '#18181b';
+    ctx.font = '700 24px "JetBrains Mono", monospace';
+    ctx.fillText(cleanCf || 'CODICE FISCALE', leftAreaCenterX, panelY + 116, maxBarcodeW);
+  }
 
   ctx.fillStyle = '#71717a';
   ctx.font = '500 16px "DM Sans", sans-serif';
@@ -356,13 +386,17 @@ export async function downloadTesseraSocioPng(
 
     const rightAreaCenterX = panelX + panelW * 0.835;
     const qrDrawSize = 158;
-    ctx.drawImage(
-      qrImg,
-      rightAreaCenterX - qrDrawSize / 2,
-      panelY + 56,
-      qrDrawSize,
-      qrDrawSize
-    );
+    try {
+      ctx.drawImage(
+        qrImg,
+        rightAreaCenterX - qrDrawSize / 2,
+        panelY + 56,
+        qrDrawSize,
+        qrDrawSize
+      );
+    } catch {
+      // Ignore unexpected QR image draw issue
+    }
 
     ctx.fillStyle = '#71717a';
     ctx.font = '500 16px "DM Sans", sans-serif';
@@ -375,33 +409,33 @@ export async function downloadTesseraSocioPng(
     safeName ? `_${safeName}` : ''
   }.png`;
 
-  const rawBlob = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob((b) => resolve(b), 'image/png')
-  );
+  const rawBlob = await new Promise<Blob | null>((resolve) => {
+    try {
+      canvas.toBlob((b) => resolve(b), 'image/png');
+    } catch {
+      resolve(null);
+    }
+  });
 
   if (rawBlob) {
-    const buffer = new Uint8Array(await rawBlob.arrayBuffer());
-    const withDpi = injectPng300DpiMetadata(buffer);
-    const dpiCopy = new Uint8Array(withDpi.length);
-    dpiCopy.set(withDpi);
-    const dpiBlob = new Blob([dpiCopy], { type: 'image/png' });
-    const url = URL.createObjectURL(dpiBlob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = fileName;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  } else {
-    const dataUrl = canvas.toDataURL('image/png');
-    const link = document.createElement('a');
-    link.href = dataUrl;
-    link.download = fileName;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+    let finalBlob = rawBlob;
+    try {
+      const buffer = new Uint8Array(await rawBlob.arrayBuffer());
+      const withDpi = injectPng300DpiMetadata(buffer);
+      const dpiCopy = new Uint8Array(withDpi.length);
+      dpiCopy.set(withDpi);
+      finalBlob = new Blob([dpiCopy], { type: 'image/png' });
+    } catch {
+      finalBlob = rawBlob;
+    }
+
+    const url = URL.createObjectURL(finalBlob);
+    triggerFileDownload(url, fileName, true);
+    return;
   }
+
+  const dataUrl = canvas.toDataURL('image/png');
+  triggerFileDownload(dataUrl, fileName, false);
 }
 
 export function TesseraSocioCard({
@@ -415,8 +449,8 @@ export function TesseraSocioCard({
   const [savingPng, setSavingPng] = useState(false);
   const [savingPdf, setSavingPdf] = useState(false);
 
-  const cleanCf = socio.cf.trim().toUpperCase();
-  const fullName = `${socio.cognome} ${socio.nome}`.trim();
+  const cleanCf = (socio.cf || '').trim().toUpperCase();
+  const fullName = `${socio.cognome || ''} ${socio.nome || ''}`.trim();
   const assignedQrUrl = socio.tesseraQrImage || '';
   const showWarning =
     expiry.status === 'expired' || expiry.status === 'warning_10d';
@@ -446,8 +480,9 @@ export function TesseraSocioCard({
     setSavingPng(true);
     try {
       await downloadTesseraSocioPng(socio, expiry);
-      onNotify(`Tessera salvata per ${fullName}.`);
-    } catch {
+      onNotify(`Tessera salvata per ${fullName || cleanCf || 'socio'}.`);
+    } catch (err) {
+      console.error('Errore salvataggio tessera PNG:', err);
       onNotify('Impossibile salvare la tessera come immagine.');
     } finally {
       setSavingPng(false);
@@ -475,15 +510,10 @@ export function TesseraSocioCard({
         <div className="p-3 flex-1 flex flex-col justify-between gap-2 min-h-0">
           {/* Card Header with DIS_ASTER APS Logo */}
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#272b36]">
-            <div className="flex items-center gap-2 min-w-0">
-              <DisasterLogoMark className="w-7 h-7 shrink-0" />
-              <div className="min-w-0 leading-tight">
-                <div className="font-display text-xs font-bold tracking-tight text-amber-400 truncate">
-                  DIS_ASTER APS
-                </div>
-                <div className="text-[10px] text-zinc-400 truncate">
-                  Tessera ACSI · 365 gg
-                </div>
+            <div className="min-w-0 leading-tight space-y-0.5">
+              <DisasterLogoMark className="h-7 sm:h-8 w-auto max-w-[165px]" />
+              <div className="text-[10px] text-zinc-400 truncate">
+                Tessera ACSI · 365 gg
               </div>
             </div>
             <div className="text-right leading-tight shrink-0 tabular-nums">

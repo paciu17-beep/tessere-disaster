@@ -5,6 +5,7 @@ import {
   signInWithPopup,
   signOut,
   type User,
+  type UserCredential,
 } from 'firebase/auth';
 import {
   doc,
@@ -19,6 +20,121 @@ export const auth = getAuth(app);
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
+interface PopupAttemptToken {
+  settled: boolean;
+}
+
+interface InternalAuthPopup {
+  close: () => void;
+  [key: string]: unknown;
+}
+
+interface InternalPopupResolver {
+  originValidationPromises?: Record<string, Promise<void>>;
+  _openPopup?: (
+    authInstance: unknown,
+    provider: unknown,
+    authType: unknown,
+    eventId: string
+  ) => Promise<InternalAuthPopup>;
+  _originValidation?: (authInstance: unknown) => Promise<void>;
+  _isIframeWebStorageSupported?: (
+    authInstance: unknown,
+    cb: (isSupported: boolean) => void
+  ) => void;
+}
+
+const PATCHED_RESOLVER_SYM = Symbol.for('__aps_disaster_safe_popup_resolver__');
+const ACTIVE_POPUP_TOKEN_SYM = Symbol.for('__aps_disaster_active_popup_token__');
+
+function getGlobalPopupState(): { token: PopupAttemptToken | null } {
+  const g = globalThis as Record<symbol, { token: PopupAttemptToken | null }>;
+  if (!g[ACTIVE_POPUP_TOKEN_SYM]) {
+    g[ACTIVE_POPUP_TOKEN_SYM] = { token: null };
+  }
+  return g[ACTIVE_POPUP_TOKEN_SYM];
+}
+
+function installSafePopupResolverGuard() {
+  const resolver = (auth as unknown as { _popupRedirectResolver?: InternalPopupResolver })
+    ._popupRedirectResolver;
+  if (!resolver) return;
+
+  const target = (Object.getPrototypeOf(resolver) || resolver) as InternalPopupResolver &
+    Record<symbol, boolean>;
+  if (target[PATCHED_RESOLVER_SYM]) return;
+  target[PATCHED_RESOLVER_SYM] = true;
+
+  const origOpenPopup = target._openPopup;
+  if (typeof origOpenPopup === 'function') {
+    target._openPopup = async function (
+      authInstance: unknown,
+      provider: unknown,
+      authType: unknown,
+      eventId: string
+    ) {
+      const popupState = getGlobalPopupState();
+      const attemptToken = popupState.token;
+      const authWindow = await origOpenPopup.call(
+        this,
+        authInstance,
+        provider,
+        authType,
+        eventId
+      );
+      if (authWindow && typeof authWindow.close === 'function' && attemptToken) {
+        const origClose = authWindow.close.bind(authWindow);
+        authWindow.close = () => {
+          attemptToken.settled = true;
+          origClose();
+        };
+      }
+      return authWindow;
+    };
+  }
+
+  const origOriginValidation = target._originValidation;
+  if (typeof origOriginValidation === 'function') {
+    target._originValidation = function (authInstance: unknown) {
+      const attemptToken = getGlobalPopupState().token;
+      return Promise.resolve(origOriginValidation.call(this, authInstance)).catch(
+        (err: unknown) => {
+          const authWithKey = authInstance as { _key?: () => string };
+          const resolverSelf = this as InternalPopupResolver;
+          if (
+            resolverSelf.originValidationPromises &&
+            typeof authWithKey?._key === 'function'
+          ) {
+            delete resolverSelf.originValidationPromises[authWithKey._key()];
+          }
+          // Avoid triggering PopupOperation.reject() after its pendingPromise was already cleared
+          if (attemptToken && !attemptToken.settled) {
+            throw err;
+          }
+        }
+      );
+    };
+  }
+
+  const origWebStorageCheck = target._isIframeWebStorageSupported;
+  if (typeof origWebStorageCheck === 'function') {
+    target._isIframeWebStorageSupported = function (
+      authInstance: unknown,
+      cb: (isSupported: boolean) => void
+    ) {
+      const attemptToken = getGlobalPopupState().token;
+      return origWebStorageCheck.call(this, authInstance, (isSupported: boolean) => {
+        if (attemptToken && attemptToken.settled) {
+          return;
+        }
+        cb(isSupported);
+      });
+    };
+  }
+}
+
+installSafePopupResolverGuard();
+
 export const ADMIN_EMAILS = [
   'paciu17@gmail.com',
   'disastercircolo@gmail.com',
@@ -29,8 +145,30 @@ export function isUserAdmin(user: User | null): boolean {
   return (ADMIN_EMAILS as readonly string[]).includes(user.email.toLowerCase());
 }
 
-export async function signInWithGoogle() {
-  return signInWithPopup(auth, googleProvider);
+let activeSignInPromise: Promise<UserCredential> | null = null;
+
+export async function signInWithGoogle(): Promise<UserCredential> {
+  if (activeSignInPromise) {
+    return activeSignInPromise;
+  }
+
+  installSafePopupResolverGuard();
+  const token: PopupAttemptToken = { settled: false };
+  const popupState = getGlobalPopupState();
+  popupState.token = token;
+
+  const promise = signInWithPopup(auth, googleProvider).finally(() => {
+    token.settled = true;
+    if (popupState.token === token) {
+      popupState.token = null;
+    }
+    if (activeSignInPromise === promise) {
+      activeSignInPromise = null;
+    }
+  });
+
+  activeSignInPromise = promise;
+  return promise;
 }
 
 export async function signOutUser() {

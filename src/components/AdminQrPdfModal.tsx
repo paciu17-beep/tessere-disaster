@@ -1,10 +1,20 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+  updateDoc,
+} from 'firebase/firestore';
 import jsQR from 'jsqr';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import QRCode from 'qrcode';
 import {
+  BookOpen,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -19,17 +29,38 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import type { Socio } from '../types';
+import type { CategoriaSocio, Socio } from '../types';
+import { formatItalianDate } from '../utils/membershipExpiry';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
+const CATEGORIE_SOCIO: CategoriaSocio[] = [
+  'Ordinario',
+  'Fondatore',
+  'Sostenitore',
+  'Volontario',
+];
+
 interface AdminQrPdfModalProps {
   socio: Socio;
+  suggestedProgressivo: number;
   cachedPdfFile: File | null;
   onCachePdfFile: (file: File | null) => void;
   onClose: () => void;
   onUpdated: (
-    updatedFields: Pick<Socio, 'tesseraQrImage' | 'tesseraQrText'>
+    updatedFields: Partial<
+      Pick<
+        Socio,
+        | 'tesseraQrImage'
+        | 'tesseraQrText'
+        | 'tesseraFatta'
+        | 'numeroProgressivo'
+        | 'dataAmmissione'
+        | 'categoriaSocio'
+        | 'numeroTessera'
+        | 'estremiDelibera'
+      >
+    >
   ) => void;
   onNotify: (message: string) => void;
 }
@@ -109,6 +140,7 @@ function tryDecodeQrFromCanvas(canvas: HTMLCanvasElement): string | null {
 
 export function AdminQrPdfModal({
   socio,
+  suggestedProgressivo,
   cachedPdfFile,
   onCachePdfFile,
   onClose,
@@ -122,6 +154,12 @@ export function AdminQrPdfModal({
     null
   );
   const renderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
+  const progEditedRef = useRef<boolean>(false);
+
+  const hasExistingProgressivo =
+    typeof socio.numeroProgressivo === 'number' &&
+    Number.isInteger(socio.numeroProgressivo) &&
+    socio.numeroProgressivo >= 1;
 
   const [pdfFileName, setPdfFileName] = useState<string>('');
   const [numPages, setNumPages] = useState<number>(0);
@@ -138,6 +176,64 @@ export function AdminQrPdfModal({
   );
   const [preview, setPreview] = useState<ExtractedQrPreview | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
+
+  const [enrollInLibroSoci, setEnrollInLibroSoci] = useState<boolean>(true);
+  const [numeroProgressivoInput, setNumeroProgressivoInput] = useState<string>(
+    hasExistingProgressivo
+      ? String(socio.numeroProgressivo)
+      : String(Math.max(1, suggestedProgressivo))
+  );
+  const [loadingGlobalMax, setLoadingGlobalMax] = useState<boolean>(false);
+  const [dataAmmissioneInput, setDataAmmissioneInput] = useState<string>(
+    socio.dataAmmissione || formatItalianDate(new Date())
+  );
+  const [categoriaSocioInput, setCategoriaSocioInput] = useState<string>(
+    socio.categoriaSocio || 'Ordinario'
+  );
+  const [numeroTesseraInput, setNumeroTesseraInput] = useState<string>(
+    socio.numeroTessera || ''
+  );
+  const [estremiDeliberaInput, setEstremiDeliberaInput] = useState<string>(
+    socio.estremiDelibera || ''
+  );
+
+  useEffect(() => {
+    if (hasExistingProgressivo) return;
+    let cancelled = false;
+    setLoadingGlobalMax(true);
+    getDocs(
+      query(
+        collection(db, 'soci'),
+        orderBy('numeroProgressivo', 'desc'),
+        limit(1)
+      )
+    )
+      .then((snap) => {
+        if (cancelled || progEditedRef.current) return;
+        const topProg = snap.docs[0]?.data()?.numeroProgressivo;
+        const globalNext =
+          typeof topProg === 'number' &&
+          Number.isInteger(topProg) &&
+          topProg >= 1
+            ? topProg + 1
+            : 1;
+        setNumeroProgressivoInput(
+          String(Math.max(1, suggestedProgressivo, globalNext))
+        );
+      })
+      .catch(() => {
+        // Keep suggestedProgressivo fallback
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoadingGlobalMax(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hasExistingProgressivo, suggestedProgressivo]);
 
   const loadPdfFromFile = useCallback(async (file: File) => {
     setPdfError(null);
@@ -313,6 +409,17 @@ export function AdminQrPdfModal({
       }
     }
 
+    const cleanDecoded = (decoded || '').trim();
+    if (
+      cleanDecoded &&
+      /^[A-Za-z0-9/._-]{3,30}$/.test(cleanDecoded) &&
+      !cleanDecoded.toLowerCase().startsWith('http')
+    ) {
+      setNumeroTesseraInput((prev) =>
+        prev.trim() ? prev : cleanDecoded.slice(0, 30)
+      );
+    }
+
     setPreview({
       croppedDataUrl,
       regeneratedDataUrl,
@@ -463,25 +570,77 @@ export function AdminQrPdfModal({
   const handleSaveQrToMember = async () => {
     if (!activePreviewUrl || saving) return;
     setPdfError(null);
+
+    let libroSociUpdate: Partial<
+      Pick<
+        Socio,
+        | 'numeroProgressivo'
+        | 'dataAmmissione'
+        | 'categoriaSocio'
+        | 'numeroTessera'
+        | 'estremiDelibera'
+      >
+    > = {};
+
+    if (enrollInLibroSoci) {
+      const parsedProg = Number(numeroProgressivoInput.trim());
+      if (
+        !numeroProgressivoInput.trim() ||
+        !Number.isInteger(parsedProg) ||
+        parsedProg < 1 ||
+        parsedProg > 1000000
+      ) {
+        setPdfError(
+          'Inserisci un numero progressivo valido (intero compreso tra 1 e 1.000.000) per il Libro Soci.'
+        );
+        return;
+      }
+
+      const cleanDataAmm = dataAmmissioneInput.trim().slice(0, 20);
+      if (!cleanDataAmm) {
+        setPdfError('Inserisci la data di ammissione per il Libro Soci.');
+        return;
+      }
+
+      const cleanCat = (categoriaSocioInput.trim() || 'Ordinario').slice(0, 40);
+      const cleanTessera = numeroTesseraInput.trim().slice(0, 40);
+      const cleanDelibera = estremiDeliberaInput.trim().slice(0, 120);
+
+      libroSociUpdate = {
+        numeroProgressivo: parsedProg,
+        dataAmmissione: cleanDataAmm,
+        categoriaSocio: cleanCat,
+        numeroTessera: cleanTessera,
+        estremiDelibera: cleanDelibera,
+      };
+    }
+
     setSaving(true);
     try {
       const qrTextTrimmed = (preview?.decodedText || '').trim().slice(0, 1000);
+      const updatedFields = {
+        tesseraQrImage: activePreviewUrl,
+        tesseraQrText: qrTextTrimmed,
+        tesseraFatta: true,
+        ...libroSociUpdate,
+      };
+
       try {
         await updateDoc(doc(db, 'soci', socio.id), {
-          tesseraQrImage: activePreviewUrl,
-          tesseraQrText: qrTextTrimmed,
+          ...updatedFields,
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `soci/${socio.id}`);
       }
 
-      onUpdated({
-        tesseraQrImage: activePreviewUrl,
-        tesseraQrText: qrTextTrimmed,
-      });
+      onUpdated(updatedFields);
       onNotify(
-        `QR Code aggiornato sulla tessera di ${socio.cognome} ${socio.nome}.`
+        enrollInLibroSoci && typeof libroSociUpdate.numeroProgressivo === 'number'
+          ? `QR Code salvato e ${socio.cognome} ${socio.nome} ${
+              hasExistingProgressivo ? 'aggiornato nel' : 'aggiunto al'
+            } Libro Soci (#${libroSociUpdate.numeroProgressivo}).`
+          : `QR Code aggiornato sulla tessera di ${socio.cognome} ${socio.nome}.`
       );
       onClose();
     } catch (err) {
@@ -851,6 +1010,129 @@ export function AdminQrPdfModal({
               </div>
             </div>
           )}
+
+          {/* Auto-enrollment into Libro Soci APS */}
+          <div className="bg-[#0e1015] border border-[#272b36] rounded-lg p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2.5 text-xs sm:text-sm font-semibold text-zinc-100 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={enrollInLibroSoci}
+                  onChange={(e) => setEnrollInLibroSoci(e.target.checked)}
+                  className="accent-amber-500 w-4 h-4 cursor-pointer"
+                />
+                <BookOpen className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>
+                  {hasExistingProgressivo
+                    ? 'Aggiorna iscrizione nel Libro Soci APS al salvataggio del QR'
+                    : 'Aggiungi automaticamente al Libro Soci APS al salvataggio del QR'}
+                </span>
+              </label>
+              <span className="text-[11px] font-mono text-zinc-400">
+                {hasExistingProgressivo
+                  ? `Già iscritto (#${socio.numeroProgressivo})`
+                  : loadingGlobalMax
+                  ? 'Calcolo progressivo...'
+                  : `Prossimo #${numeroProgressivoInput}`}
+              </span>
+            </div>
+
+            {enrollInLibroSoci && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 pt-1">
+                <div>
+                  <label
+                    htmlFor="qrModalProgressivo"
+                    className="block text-[11px] font-medium text-zinc-400 mb-1"
+                  >
+                    N. Progressivo *
+                  </label>
+                  <input
+                    id="qrModalProgressivo"
+                    type="number"
+                    min={1}
+                    max={1000000}
+                    value={numeroProgressivoInput}
+                    onChange={(e) => {
+                      progEditedRef.current = true;
+                      setNumeroProgressivoInput(e.target.value);
+                    }}
+                    className="w-full px-2.5 py-1.5 bg-[#171a21] border border-[#2d3240] rounded-md text-xs font-mono tabular-nums text-zinc-100 focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="qrModalDataAmmissione"
+                    className="block text-[11px] font-medium text-zinc-400 mb-1"
+                  >
+                    Data ammissione *
+                  </label>
+                  <input
+                    id="qrModalDataAmmissione"
+                    type="text"
+                    maxLength={20}
+                    value={dataAmmissioneInput}
+                    onChange={(e) => setDataAmmissioneInput(e.target.value)}
+                    placeholder="01/12/2026"
+                    className="w-full px-2.5 py-1.5 bg-[#171a21] border border-[#2d3240] rounded-md text-xs font-mono tabular-nums text-zinc-100 focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="qrModalCategoria"
+                    className="block text-[11px] font-medium text-zinc-400 mb-1"
+                  >
+                    Categoria socio
+                  </label>
+                  <select
+                    id="qrModalCategoria"
+                    value={categoriaSocioInput}
+                    onChange={(e) => setCategoriaSocioInput(e.target.value)}
+                    className="w-full px-2.5 py-1.5 bg-[#171a21] border border-[#2d3240] rounded-md text-xs text-zinc-100 focus:outline-none focus:border-amber-500"
+                  >
+                    {CATEGORIE_SOCIO.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label
+                    htmlFor="qrModalNumeroTessera"
+                    className="block text-[11px] font-medium text-zinc-400 mb-1"
+                  >
+                    N. Tessera ACSI
+                  </label>
+                  <input
+                    id="qrModalNumeroTessera"
+                    type="text"
+                    maxLength={40}
+                    value={numeroTesseraInput}
+                    onChange={(e) => setNumeroTesseraInput(e.target.value)}
+                    placeholder="Opzionale"
+                    className="w-full px-2.5 py-1.5 bg-[#171a21] border border-[#2d3240] rounded-md text-xs font-mono text-zinc-100 focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="qrModalEstremiDelibera"
+                    className="block text-[11px] font-medium text-zinc-400 mb-1"
+                  >
+                    Estremi delibera
+                  </label>
+                  <input
+                    id="qrModalEstremiDelibera"
+                    type="text"
+                    maxLength={120}
+                    value={estremiDeliberaInput}
+                    onChange={(e) => setEstremiDeliberaInput(e.target.value)}
+                    placeholder="Verbale CD..."
+                    className="w-full px-2.5 py-1.5 bg-[#171a21] border border-[#2d3240] rounded-md text-xs text-zinc-100 focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Footer */}
@@ -874,7 +1156,11 @@ export function AdminQrPdfModal({
             ) : (
               <CheckCircle2 className="w-4 h-4" />
             )}
-            Salva QR sulla tessera
+            {enrollInLibroSoci
+              ? hasExistingProgressivo
+                ? 'Salva QR e Aggiorna Libro Soci'
+                : 'Salva QR e Aggiungi al Libro Soci'
+              : 'Salva QR sulla tessera'}
           </button>
         </div>
       </div>

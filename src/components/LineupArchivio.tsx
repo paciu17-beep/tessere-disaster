@@ -86,6 +86,14 @@ function isSocioCessato(s: Socio): boolean {
   return Boolean(s.dataCessazione?.trim() || s.causaCessazione?.trim());
 }
 
+function isInLibroSoci(s: Socio): boolean {
+  return (
+    typeof s.numeroProgressivo === 'number' &&
+    Number.isInteger(s.numeroProgressivo) &&
+    s.numeroProgressivo >= 1
+  );
+}
+
 function parseItalianDateToTimestamp(value?: string): number {
   if (!value) return Number.MAX_SAFE_INTEGER;
   const match = value.trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
@@ -116,7 +124,7 @@ export function LineupArchivio({
 }: LineupArchivioProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<
-    'all' | 'active' | 'todo' | 'expiring' | 'ceased'
+    'all' | 'libro' | 'active' | 'todo' | 'expiring' | 'ceased'
   >('all');
   const [showAllExpiring, setShowAllExpiring] = useState(false);
   const [showLibroSociRules, setShowLibroSociRules] = useState(false);
@@ -654,13 +662,24 @@ export function LineupArchivio({
   );
 
   const unnumberedCount = useMemo(
+    () => soci.filter((s) => !isInLibroSoci(s)).length,
+    [soci]
+  );
+
+  const libroSociCount = useMemo(
+    () => soci.filter((s) => isInLibroSoci(s)).length,
+    [soci]
+  );
+
+  const nextProgressivoSuggestion = useMemo(
     () =>
-      soci.filter(
-        (s) =>
-          typeof s.numeroProgressivo !== 'number' ||
-          !Number.isInteger(s.numeroProgressivo) ||
-          s.numeroProgressivo < 1
-      ).length,
+      soci.reduce(
+        (max, s) =>
+          isInLibroSoci(s) && (s.numeroProgressivo ?? 0) > max
+            ? (s.numeroProgressivo as number)
+            : max,
+        0
+      ) + 1,
     [soci]
   );
 
@@ -688,6 +707,12 @@ export function LineupArchivio({
           );
         })
       : soci;
+
+    if (isAdmin && statusFilter === 'libro') {
+      return baseList
+        .filter((s) => isInLibroSoci(s))
+        .sort((a, b) => (a.numeroProgressivo ?? 0) - (b.numeroProgressivo ?? 0));
+    }
 
     if (isAdmin && statusFilter === 'active') {
       return baseList.filter((s) => !isSocioCessato(s));
@@ -1298,6 +1323,19 @@ export function LineupArchivio({
                 <button
                   type="button"
                   role="tab"
+                  aria-selected={statusFilter === 'libro'}
+                  onClick={() => setStatusFilter('libro')}
+                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                    statusFilter === 'libro'
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  Libro Soci ({libroSociCount})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
                   aria-selected={statusFilter === 'active'}
                   onClick={() => setStatusFilter('active')}
                   className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
@@ -1495,10 +1533,17 @@ export function LineupArchivio({
                       )}
                       <div className="min-w-0">
                         <div className="font-medium text-sm text-zinc-100 break-words flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                          {isAdmin && typeof s.numeroProgressivo === 'number' && (
+                          {isAdmin && isInLibroSoci(s) ? (
                             <span className="font-mono text-xs text-amber-400 tabular-nums">
                               #{s.numeroProgressivo}
                             </span>
+                          ) : (
+                            isAdmin &&
+                            !cessato && (
+                              <span className="text-[10px] font-medium px-1.5 py-0.5 bg-zinc-800/80 border border-[#2d3240] text-zinc-400 rounded">
+                                Da iscrivere
+                              </span>
+                            )
                           )}
                           <span>{s.cognome}</span>
                           <span className="font-normal text-zinc-300">{s.nome}</span>
@@ -1786,10 +1831,17 @@ export function LineupArchivio({
                       )}
                       <td className="py-3 px-2.5 align-middle min-w-0">
                         <div className="font-medium text-zinc-100 truncate flex items-center gap-1.5">
-                          {isAdmin && typeof s.numeroProgressivo === 'number' && (
+                          {isAdmin && isInLibroSoci(s) ? (
                             <span className="font-mono text-xs text-amber-400 tabular-nums shrink-0">
                               #{s.numeroProgressivo}
                             </span>
+                          ) : (
+                            isAdmin &&
+                            !cessato && (
+                              <span className="text-[10px] font-medium px-1.5 py-0.5 bg-zinc-800/80 border border-[#2d3240] text-zinc-400 rounded shrink-0">
+                                Da iscrivere
+                              </span>
+                            )
                           )}
                           <span className="truncate">
                             <span>{s.cognome}</span>{' '}
@@ -2286,6 +2338,7 @@ export function LineupArchivio({
       {isAdmin && adminQrSocio && (
         <AdminQrPdfModal
           socio={adminQrSocio}
+          suggestedProgressivo={nextProgressivoSuggestion}
           cachedPdfFile={cachedPdfFile}
           onCachePdfFile={setCachedPdfFile}
           onClose={() => setAdminQrSocio(null)}

@@ -318,3 +318,315 @@ export async function generaRicevutaPDF(
   );
 }
 
+export interface LibroSociPdfOptions {
+  filterLabel?: string;
+  anno?: number;
+}
+
+export async function generaLibroSociPDF(
+  soci: Socio[],
+  settings?: AssociationSettings,
+  options?: LibroSociPdfOptions
+): Promise<void> {
+  const doc = new jsPDF({
+    orientation: 'landscape',
+    unit: 'mm',
+    format: 'a4',
+  });
+
+  const pageWidth = 297;
+  const pageHeight = 210;
+  const marginX = 12;
+  const usableWidth = pageWidth - marginX * 2; // 273mm
+  const bottomLimit = pageHeight - 16;
+
+  const orderedSoci = [...soci].sort((a, b) => {
+    const pa =
+      typeof a.numeroProgressivo === 'number'
+        ? a.numeroProgressivo
+        : Number.MAX_SAFE_INTEGER;
+    const pb =
+      typeof b.numeroProgressivo === 'number'
+        ? b.numeroProgressivo
+        : Number.MAX_SAFE_INTEGER;
+    if (pa !== pb) return pa - pb;
+    const ta = a.createdAt?.toMillis?.() ?? 0;
+    const tb = b.createdAt?.toMillis?.() ?? 0;
+    return ta - tb;
+  });
+
+  const now = new Date();
+  const dd = String(now.getDate()).padStart(2, '0');
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const yyyy = now.getFullYear();
+  const todayIt = `${dd}/${mm}/${yyyy}`;
+  const todayIso = `${yyyy}-${mm}-${dd}`;
+
+  const totalRows = orderedSoci.length;
+  const ceasedRows = orderedSoci.filter((s) =>
+    Boolean(s.dataCessazione?.trim() || s.causaCessazione?.trim())
+  ).length;
+  const activeRows = totalRows - ceasedRows;
+
+  const columns = [
+    { header: 'N.', width: 12 },
+    { header: 'Socio e Nascita (da CF)', width: 45 },
+    { header: 'Codice Fiscale', width: 35 },
+    { header: 'Contatti', width: 45 },
+    { header: 'Ammissione / Delibera', width: 35 },
+    { header: 'Categoria / Tessera', width: 30 },
+    { header: 'Quota e Stato', width: 31 },
+    { header: 'Cessazione (Storico)', width: 40 },
+  ] as const;
+
+  const drawReportHeader = (firstPage: boolean): number => {
+    let y = 12;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(firstPage ? 14 : 11);
+    doc.setTextColor(20, 20, 25);
+    doc.text('LIBRO DEGLI ASSOCIATI (LIBRO SOCI APS) - APS DIS_ASTER', marginX, y);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(80, 85, 95);
+    doc.text(`Stampato il ${todayIt}`, pageWidth - marginX, y, {
+      align: 'right',
+    });
+    y += 5;
+
+    if (firstPage) {
+      doc.setFontSize(8.5);
+      doc.text(
+        'Via IV Novembre - 26013 Crema (CR) | CF: 91046610191 | E-mail: disastercircolo@gmail.com | Tenuto ai sensi art. 15 D.Lgs. 117/2017 (RUNTS)',
+        marginX,
+        y
+      );
+      y += 4.5;
+      const filterDesc = options?.filterLabel || 'Tutti gli iscritti nel registro';
+      const anno = options?.anno ?? settings?.annoTesseramento ?? yyyy;
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(35, 38, 45);
+      doc.text(
+        `Anno ${anno}  |  Filtro: ${filterDesc}  |  Totale: ${totalRows} (Attivi: ${activeRows} · Cessati in storico: ${ceasedRows})`,
+        marginX,
+        y
+      );
+      y += 4;
+    }
+
+    doc.setDrawColor(180, 185, 195);
+    doc.line(marginX, y, pageWidth - marginX, y);
+    return y + 3;
+  };
+
+  const drawTableHeader = (startY: number): number => {
+    const headerHeight = 7.5;
+    doc.setFillColor(24, 28, 36);
+    doc.rect(marginX, startY, usableWidth, headerHeight, 'F');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(250, 250, 250);
+
+    let x = marginX;
+    for (const col of columns) {
+      doc.text(col.header, x + 1.5, startY + 5);
+      x += col.width;
+    }
+    doc.setTextColor(20, 20, 25);
+    return startY + headerHeight;
+  };
+
+  let cursorY = drawReportHeader(true);
+  cursorY = drawTableHeader(cursorY);
+
+  if (orderedSoci.length === 0) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(10);
+    doc.setTextColor(90, 95, 105);
+    doc.text(
+      'Nessun socio presente per i criteri selezionati.',
+      marginX,
+      cursorY + 10
+    );
+  } else {
+    for (let i = 0; i < orderedSoci.length; i++) {
+      const s = orderedSoci[i];
+      const birth = getSocioBirthInfo(s);
+      const expiry = getMembershipExpiryInfo(s, now);
+      const cessato = Boolean(
+        s.dataCessazione?.trim() || s.causaCessazione?.trim()
+      );
+
+      const progText =
+        typeof s.numeroProgressivo === 'number'
+          ? String(s.numeroProgressivo)
+          : String(i + 1);
+      const fullName = `${s.cognome || ''} ${s.nome || ''}`.trim() || '—';
+      const birthLine =
+        birth.luogoNascita || birth.dataNascita
+          ? `Nato: ${[birth.luogoNascita, birth.dataNascita]
+              .filter(Boolean)
+              .join(' · ')}`
+          : '';
+      const contactLines = [s.telefono || '—', s.email || ''].filter(Boolean);
+      const ammLines = [
+        `Amm: ${s.dataAmmissione || s.data_registrazione || '—'}`,
+        s.estremiDelibera ? `Del: ${s.estremiDelibera}` : '',
+      ].filter(Boolean);
+      const catLines = [
+        s.categoriaSocio || 'Ordinario',
+        s.numeroTessera ? `Tess. ${s.numeroTessera}` : '',
+      ].filter(Boolean);
+
+      const quotaStatus = cessato
+        ? 'Cessato'
+        : s.quotaPagata
+        ? 'Quota regolare'
+        : 'Da incassare';
+      const stateLines = [
+        quotaStatus,
+        !cessato
+          ? `Scad. ${expiry.expiryFormatted}`
+          : 'Storico conservato',
+        s.numeroRicevuta ? `Ric. ${s.numeroRicevuta}` : '',
+      ].filter(Boolean);
+
+      const cessLines = cessato
+        ? [
+            s.dataCessazione ? `Data: ${s.dataCessazione}` : '',
+            s.causaCessazione || '',
+          ].filter(Boolean)
+        : ['—'];
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.5);
+
+      const cellContents: string[][] = [
+        [progText],
+        doc.splitTextToSize(
+          [fullName, birthLine].filter(Boolean).join('\n'),
+          columns[1].width - 3
+        ) as string[],
+        [s.cf || '—'],
+        doc.splitTextToSize(
+          contactLines.join('\n'),
+          columns[3].width - 3
+        ) as string[],
+        doc.splitTextToSize(
+          ammLines.join('\n'),
+          columns[4].width - 3
+        ) as string[],
+        doc.splitTextToSize(
+          catLines.join('\n'),
+          columns[5].width - 3
+        ) as string[],
+        doc.splitTextToSize(
+          stateLines.join('\n'),
+          columns[6].width - 3
+        ) as string[],
+        doc.splitTextToSize(
+          cessLines.join('\n'),
+          columns[7].width - 3
+        ) as string[],
+      ];
+
+      const maxLines = Math.max(1, ...cellContents.map((c) => c.length));
+      const lineHeight = 3.6;
+      const rowHeight = Math.max(7.5, maxLines * lineHeight + 3.2);
+
+      if (cursorY + rowHeight > bottomLimit) {
+        doc.addPage();
+        cursorY = drawReportHeader(false);
+        cursorY = drawTableHeader(cursorY);
+      }
+
+      if (cessato) {
+        doc.setFillColor(253, 242, 244);
+        doc.rect(marginX, cursorY, usableWidth, rowHeight, 'F');
+      } else if (i % 2 === 1) {
+        doc.setFillColor(246, 247, 249);
+        doc.rect(marginX, cursorY, usableWidth, rowHeight, 'F');
+      }
+
+      doc.setDrawColor(218, 222, 230);
+      doc.rect(marginX, cursorY, usableWidth, rowHeight, 'S');
+
+      let colX = marginX;
+      for (let colIdx = 0; colIdx < columns.length; colIdx++) {
+        const col = columns[colIdx];
+        if (colIdx > 0) {
+          doc.line(colX, cursorY, colX, cursorY + rowHeight);
+        }
+        const lines = cellContents[colIdx];
+        doc.setFont('helvetica', colIdx === 0 ? 'bold' : 'normal');
+        doc.setFontSize(colIdx === 2 ? 7.2 : 7.5);
+        doc.setTextColor(cessato && colIdx === 7 ? 155 : 25, 28, 36);
+        for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+          if (colIdx === 1 && lineIdx === 0) {
+            doc.setFont('helvetica', 'bold');
+          } else if (colIdx === 1) {
+            doc.setFont('helvetica', 'normal');
+          }
+          doc.text(
+            lines[lineIdx],
+            colX + 1.5,
+            cursorY + 4.3 + lineIdx * lineHeight
+          );
+        }
+        colX += col.width;
+      }
+
+      cursorY += rowHeight;
+    }
+  }
+
+  // Closing attestation & signature block
+  if (cursorY + 24 > bottomLimit) {
+    doc.addPage();
+    cursorY = drawReportHeader(false) + 4;
+  } else {
+    cursorY += 7;
+  }
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.setTextColor(75, 80, 90);
+  doc.text(
+    'Nota legale e GDPR: i soci cessati non vengono eliminati né rinumerati ai fini della tracciabilità storica (art. 15 D.Lgs. 117/2017). Trattamento riservato agli organi sociali ai sensi del Reg. UE 2016/679.',
+    marginX,
+    cursorY
+  );
+  cursorY += 9;
+  doc.setFontSize(8.5);
+  doc.setTextColor(25, 28, 36);
+  doc.text(`Crema, lì ${todayIt}`, marginX, cursorY);
+  doc.text(
+    'Il Presidente / Segretario APS DIS_ASTER: _______________________________',
+    pageWidth - marginX,
+    cursorY,
+    { align: 'right' }
+  );
+
+  // Page numbering footer on all pages
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setDrawColor(210, 214, 222);
+    doc.line(marginX, pageHeight - 12, pageWidth - marginX, pageHeight - 12);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(95, 100, 110);
+    doc.text(
+      'APS DIS_ASTER · Libro Soci RUNTS (Art. 15 D.Lgs. 117/2017)',
+      marginX,
+      pageHeight - 7
+    );
+    doc.text(`Pagina ${p} di ${totalPages}`, pageWidth - marginX, pageHeight - 7, {
+      align: 'right',
+    });
+  }
+
+  triggerPdfDownload(doc, `Libro_Soci_DISASTER_${todayIso}.pdf`);
+}
+

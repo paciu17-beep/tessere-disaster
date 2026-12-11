@@ -59,8 +59,9 @@ service cloud.firestore {
         data.cf is string && data.cf.size() == 16 &&
         data.cf.matches('^[A-Z]{6}[0-9LMNPQRSTUV]{2}[ABCDEHLMPRST][0-9LMNPQRSTUV]{2}[A-Z][0-9LMNPQRSTUV]{3}[A-Z]$') &&
         isValidEmail(data.email) &&
-        data.telefono is string && data.telefono.size() >= 6 && data.telefono.size() <= 25 &&
-        data.telefono.matches('^[+0-9\\s()-]{6,25}$') &&
+        data.telefono is string && data.telefono.size() <= 25 &&
+        ((isAdmin() && data.telefono == '') ||
+         (data.telefono.size() >= 6 && data.telefono.matches('^[+0-9\\s()-]{6,25}$'))) &&
         isValidConsenso(data.consenso24) &&
         isValidConsenso(data.consenso25) &&
         isValidImmagine(data.autorizzazioneImmagine) &&

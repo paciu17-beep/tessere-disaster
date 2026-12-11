@@ -121,7 +121,10 @@ export function normalizeSocioForm(form: SocioFormState): SocioFormState {
   };
 }
 
-export function validateSocioForm(form: SocioFormState): ValidationErrors {
+export function validateSocioForm(
+  form: SocioFormState,
+  options?: { allowEmptyPhone?: boolean }
+): ValidationErrors {
   const n = normalizeSocioForm(form);
   const errors: ValidationErrors = {};
 
@@ -147,7 +150,9 @@ export function validateSocioForm(form: SocioFormState): ValidationErrors {
   }
 
   if (!n.telefono) {
-    errors.telefono = 'Inserisci un numero di cellulare.';
+    if (!options?.allowEmptyPhone) {
+      errors.telefono = 'Inserisci un numero di cellulare.';
+    }
   } else if (!PHONE_REGEX.test(n.telefono)) {
     errors.telefono = 'Numero non valido (6-25 caratteri: cifre, +, spazi, trattini).';
   }
@@ -178,27 +183,143 @@ export function validateSocioForm(form: SocioFormState): ValidationErrors {
   return errors;
 }
 
-function findColumnValue(row: Record<string, unknown>, exactOrWordPatterns: string[]): string {
+function normalizeHeaderKey(key: string): string {
+  return key.trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+}
+
+function findRawColumnValue(
+  row: Record<string, unknown>,
+  exactOrWordPatterns: string[],
+  options?: { exactOnly?: boolean }
+): unknown {
   const keys = Object.keys(row);
   // First pass: exact normalized header match
   for (const pat of exactOrWordPatterns) {
-    const match = keys.find(
-      (k) => k.trim().toLowerCase().replace(/[_-]+/g, ' ') === pat
-    );
-    if (match && row[match] !== undefined && row[match] !== null) {
-      return String(row[match]);
+    const match = keys.find((k) => normalizeHeaderKey(k) === pat);
+    if (
+      match &&
+      row[match] !== undefined &&
+      row[match] !== null &&
+      String(row[match]).trim() !== ''
+    ) {
+      return row[match];
     }
   }
+  if (options?.exactOnly) return undefined;
+
   // Second pass: substring match on clean header words
   for (const pat of exactOrWordPatterns) {
-    const match = keys.find((k) =>
-      k.trim().toLowerCase().replace(/[_-]+/g, ' ').includes(pat)
-    );
-    if (match && row[match] !== undefined && row[match] !== null) {
-      return String(row[match]);
+    const match = keys.find((k) => normalizeHeaderKey(k).includes(pat));
+    if (
+      match &&
+      row[match] !== undefined &&
+      row[match] !== null &&
+      String(row[match]).trim() !== ''
+    ) {
+      return row[match];
     }
   }
-  return '';
+  return undefined;
+}
+
+function findColumnValue(
+  row: Record<string, unknown>,
+  exactOrWordPatterns: string[],
+  options?: { exactOnly?: boolean }
+): string {
+  const val = findRawColumnValue(row, exactOrWordPatterns, options);
+  if (val === undefined || val === null) return '';
+  return String(val);
+}
+
+function formatDateUtcParts(year: number, month: number, day: number): string {
+  if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return '';
+  }
+  return `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${year}`;
+}
+
+function parseExcelDateCell(raw: unknown): string {
+  if (raw === undefined || raw === null) return '';
+
+  if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
+    return formatDateUtcParts(raw.getFullYear(), raw.getMonth() + 1, raw.getDate());
+  }
+
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 1 && raw <= 100000) {
+    // Excel serial date (epoch 1899-12-30 accounts for Excel 1900 leap-year bug)
+    const ms = Date.UTC(1899, 11, 30) + Math.floor(raw) * 86_400_000;
+    const d = new Date(ms);
+    return formatDateUtcParts(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+  }
+
+  const text = String(raw).trim();
+  if (!text || text === '-' || text === '—') return '';
+
+  // Numeric string representing Excel serial date (e.g. "46057.908")
+  if (/^\d{5}(?:\.\d+)?$/.test(text)) {
+    const num = Number(text);
+    if (num >= 20000 && num <= 90000) {
+      const ms = Date.UTC(1899, 11, 30) + Math.floor(num) * 86_400_000;
+      const d = new Date(ms);
+      return formatDateUtcParts(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+    }
+  }
+
+  // DD/MM/YYYY or D/M/YYYY (with optional time, e.g. "04/02/2026 21:48:04")
+  const itMatch = text.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:\s+.*)?$/);
+  if (itMatch) {
+    return formatDateUtcParts(Number(itMatch[3]), Number(itMatch[2]), Number(itMatch[1]));
+  }
+
+  // YYYY-MM-DD (with optional ISO time)
+  const isoMatch = text.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?:[T\s].*)?$/);
+  if (isoMatch) {
+    return formatDateUtcParts(Number(isoMatch[1]), Number(isoMatch[2]), Number(isoMatch[3]));
+  }
+
+  return text.slice(0, MAX_DATE_STR_LENGTH);
+}
+
+function cleanAcsiAnnotation(raw: string): string {
+  return raw
+    .replace(
+      /\s*[-–]\s*no\s*(?:e?-?mail|cell(?:ulare)?|tel(?:efono)?)(?:\s+(?:no\s+)?(?:e?-?mail|cell(?:ulare)?|tel(?:efono)?))*\s*$/i,
+      ''
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isPlaceholderMissingContact(raw: string): boolean {
+  const v = raw.trim().toLowerCase();
+  return (
+    !v ||
+    v === '-' ||
+    v === '—' ||
+    v === 'n/d' ||
+    v === 'nd' ||
+    v === 'na' ||
+    v === 'n/a' ||
+    v === 'nessuno' ||
+    v === 'no mail' ||
+    v === 'no email' ||
+    v === 'no cell' ||
+    v === 'no tel' ||
+    v === 'no telefono'
+  );
+}
+
+function parseOptionalBooleanFlag(raw: string): boolean | undefined {
+  const v = raw.trim().toLowerCase();
+  if (!v) return undefined;
+  if (v === 'si' || v === 'sì' || v === 'yes' || v === 'true' || v === '1' || v === 'x') {
+    return true;
+  }
+  if (v === 'no' || v === 'false' || v === '0') {
+    return false;
+  }
+  return undefined;
 }
 
 function parseConsenso(raw: string, fallback: ConsensoValue): ConsensoValue {
@@ -226,27 +347,75 @@ function parseImmagine(raw: string, fallback: ImmagineValue): ImmagineValue {
 }
 
 export function parseExcelRows(rawData: Record<string, unknown>[]): ImportedRowPreview[] {
-  return rawData.map((row, idx) => {
-    const cognome = findColumnValue(row, ['cognome', 'last name', 'lastname', 'surname'])
-      .trim()
+  const nonEmptyEntries = rawData
+    .map((row, idx) => ({ row, rowIndex: idx + 2 }))
+    .filter(({ row }) =>
+      Object.values(row).some(
+        (v) => v !== undefined && v !== null && String(v).trim() !== ''
+      )
+    );
+
+  return nonEmptyEntries.map(({ row, rowIndex }) => {
+    const normalizedKeys = Object.keys(row).map(normalizeHeaderKey);
+    const hasAcsiSignature =
+      normalizedKeys.includes('taxcode') ||
+      (normalizedKeys.includes('surname') && normalizedKeys.includes('name')) ||
+      normalizedKeys.includes('idinsurance') ||
+      normalizedKeys.includes('created at');
+
+    const rawCognome = findColumnValue(row, [
+      'cognome',
+      'last name',
+      'lastname',
+      'surname',
+    ]);
+    const rawNome = findColumnValue(row, [
+      'nome',
+      'first name',
+      'firstname',
+      'name',
+    ]);
+    const cognome = cleanAcsiAnnotation(rawCognome)
       .toUpperCase()
       .slice(0, MAX_NAME_LENGTH);
-    const nome = findColumnValue(row, ['nome', 'first name', 'firstname', 'name'])
-      .trim()
+    const nome = cleanAcsiAnnotation(rawNome)
       .toUpperCase()
       .slice(0, MAX_NAME_LENGTH);
-    const cf = findColumnValue(row, ['codice fiscale', 'cf', 'codicefiscale', 'fiscal code'])
+
+    const cf = findColumnValue(row, [
+      'codice fiscale',
+      'cf',
+      'codicefiscale',
+      'fiscal code',
+      'taxcode',
+      'tax code',
+    ])
       .trim()
       .toUpperCase()
       .replace(/[^A-Z0-9]/g, '')
       .slice(0, CF_LENGTH);
-    const email = findColumnValue(row, ['email', 'e-mail', 'mail', 'posta elettronica'])
-      .trim()
-      .toLowerCase()
-      .slice(0, MAX_EMAIL_LENGTH);
-    const telefono = findColumnValue(row, ['cellulare', 'telefono', 'tel', 'cell', 'phone', 'mobile'])
-      .trim()
-      .slice(0, MAX_PHONE_LENGTH);
+
+    const rawEmail = findColumnValue(row, [
+      'email',
+      'e-mail',
+      'mail',
+      'posta elettronica',
+    ]).trim();
+    const email = isPlaceholderMissingContact(rawEmail)
+      ? ''
+      : rawEmail.toLowerCase().slice(0, MAX_EMAIL_LENGTH);
+
+    const rawTelefono = findColumnValue(row, [
+      'cellulare',
+      'telefono',
+      'tel',
+      'cell',
+      'phone',
+      'mobile',
+    ]).trim();
+    const telefono = isPlaceholderMissingContact(rawTelefono)
+      ? ''
+      : rawTelefono.slice(0, MAX_PHONE_LENGTH);
 
     const rawProg = findColumnValue(row, [
       'n. progressivo',
@@ -263,28 +432,82 @@ export function parseExcelRows(rawData: Record<string, unknown>[]): ImportedRowP
         ? parsedProg
         : undefined;
 
-    const dataAmmissione = findColumnValue(row, ['data ammissione', 'ammissione'])
-      .trim()
-      .slice(0, MAX_DATE_STR_LENGTH);
-    const estremiDelibera = findColumnValue(row, ['estremi delibera', 'delibera', 'verbale'])
+    const rawCreatedAt = findRawColumnValue(row, ['created at', 'created_at']);
+    const rawRegDate = findRawColumnValue(row, [
+      'data registrazione',
+      'data_registrazione',
+      'registrazione',
+      'data tesseramento',
+    ]);
+    const dataRegistrazione = parseExcelDateCell(rawRegDate ?? rawCreatedAt);
+
+    const rawAmmDate = findRawColumnValue(row, [
+      'data ammissione',
+      'ammissione',
+    ]);
+    const dataAmmissione =
+      parseExcelDateCell(rawAmmDate ?? rawCreatedAt) || dataRegistrazione;
+
+    const estremiDelibera = findColumnValue(row, [
+      'estremi delibera',
+      'delibera',
+      'verbale',
+    ])
       .trim()
       .slice(0, MAX_DELIBERA_LENGTH);
-    const categoriaSocio = findColumnValue(row, ['categoria socio', 'categoria', 'qualifica'])
+
+    const categoriaSocio = findColumnValue(row, [
+      'categoria socio',
+      'categoria',
+      'qualifica',
+    ])
       .trim()
       .slice(0, MAX_CATEGORY_LENGTH);
-    const numeroTessera = findColumnValue(row, ['n. tessera', 'numero tessera', 'tessera'])
-      .trim()
-      .slice(0, MAX_TESSERA_NUM_LENGTH);
-    const dataCessazione = findColumnValue(row, ['data cessazione', 'cessazione'])
-      .trim()
-      .slice(0, MAX_DATE_STR_LENGTH);
-    const causaCessazione = findColumnValue(row, ['causa cessazione', 'motivo cessazione'])
+
+    const explicitTessera = findColumnValue(row, [
+      'n. tessera',
+      'numero tessera',
+      'tessera',
+      'cardnumber',
+      'card number',
+    ]).trim();
+    const acsiIdTessera = findColumnValue(row, ['id'], { exactOnly: true }).trim();
+    const numeroTessera = (explicitTessera || acsiIdTessera).slice(
+      0,
+      MAX_TESSERA_NUM_LENGTH
+    );
+
+    const explicitTesseraFatta = parseOptionalBooleanFlag(
+      findColumnValue(row, ['tessera fatta', 'tessera_fatta'])
+    );
+    const tesseraFatta =
+      explicitTesseraFatta !== undefined
+        ? explicitTesseraFatta
+        : hasAcsiSignature && Boolean(numeroTessera)
+        ? true
+        : undefined;
+
+    const quotaPagata = parseOptionalBooleanFlag(
+      findColumnValue(row, ['quota pagata', 'quota_pagata'])
+    );
+
+    const dataCessazione = parseExcelDateCell(
+      findRawColumnValue(row, ['data cessazione', 'cessazione'])
+    ).slice(0, MAX_DATE_STR_LENGTH);
+    const causaCessazione = findColumnValue(row, [
+      'causa cessazione',
+      'motivo cessazione',
+    ])
       .trim()
       .slice(0, MAX_DELIBERA_LENGTH);
 
     const rawC24 = findColumnValue(row, ['consenso 2.4', 'consenso24', '2.4']);
     const rawC25 = findColumnValue(row, ['consenso 2.5', 'consenso25', '2.5']);
-    const rawImg = findColumnValue(row, ['autorizzazione immagine', 'immagine', 'foto']);
+    const rawImg = findColumnValue(row, [
+      'autorizzazione immagine',
+      'immagine',
+      'foto',
+    ]);
 
     const consenso24 = parseConsenso(rawC24, 'Presto il consenso');
     const consenso25 = parseConsenso(rawC25, 'Presto il consenso');
@@ -300,24 +523,28 @@ export function parseExcelRows(rawData: Record<string, unknown>[]): ImportedRowP
     if (email && !EMAIL_REGEX.test(email)) {
       errors.push('Email non valida');
     }
-    if (!telefono || !PHONE_REGEX.test(telefono)) {
-      errors.push('Telefono mancante o non valido');
+    if (telefono && !PHONE_REGEX.test(telefono)) {
+      errors.push('Telefono non valido');
     }
 
     return {
-      rowIndex: idx + 2,
+      rowIndex,
       cognome,
       nome,
       cf,
       email,
       telefono,
+      ...(dataRegistrazione ? { dataRegistrazione } : {}),
       ...(numeroProgressivo !== undefined ? { numeroProgressivo } : {}),
       ...(dataAmmissione ? { dataAmmissione } : {}),
       ...(estremiDelibera ? { estremiDelibera } : {}),
       ...(categoriaSocio ? { categoriaSocio } : {}),
       ...(numeroTessera ? { numeroTessera } : {}),
+      ...(tesseraFatta !== undefined ? { tesseraFatta } : {}),
+      ...(quotaPagata !== undefined ? { quotaPagata } : {}),
       ...(dataCessazione ? { dataCessazione } : {}),
       ...(causaCessazione ? { causaCessazione } : {}),
+      sourceFormat: hasAcsiSignature ? 'acsi' : 'standard',
       consenso24,
       consenso25,
       autorizzazioneImmagine,

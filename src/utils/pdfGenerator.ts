@@ -53,7 +53,7 @@ export async function generaSocioPDF(
 
   doc.setFont('helvetica', 'normal');
   const clubLines = [
-    'TIPOLOGIA TESSERAMENTO: 365 giorni',
+    'VALIDA TESSERA: 365 giorni',
     `COSTO TESSERA ANNO ${anno}: ${costo} EUR`,
     'WHATSAPP: 339 852 2749',
     'E-MAIL: disastercircolo@gmail.com',

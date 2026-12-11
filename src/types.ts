@@ -67,13 +67,17 @@ export interface ImportedRowPreview {
   cf: string;
   email: string;
   telefono: string;
+  dataRegistrazione?: string;
   numeroProgressivo?: number;
   dataAmmissione?: string;
   estremiDelibera?: string;
   categoriaSocio?: string;
   numeroTessera?: string;
+  tesseraFatta?: boolean;
+  quotaPagata?: boolean;
   dataCessazione?: string;
   causaCessazione?: string;
+  sourceFormat?: 'standard' | 'acsi';
   consenso24: ConsensoValue;
   consenso25: ConsensoValue;
   autorizzazioneImmagine: ImmagineValue;

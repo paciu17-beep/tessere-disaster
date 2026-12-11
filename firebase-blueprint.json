@@ -31,10 +31,9 @@
         },
         "telefono": {
           "type": "string",
-          "description": "Numero di cellulare del socio.",
-          "minLength": 6,
+          "description": "Numero di cellulare del socio (obbligatorio 6-25 caratteri in fase di registrazione pubblica; può essere vuoto in importazioni ACSI amministrative).",
           "maxLength": 25,
-          "pattern": "^[+0-9\\s()-]{6,25}$"
+          "pattern": "^$|^([+0-9\\s()-]{6,25})$"
         },
         "consenso24": {
           "type": "string",

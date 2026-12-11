@@ -1,0 +1,704 @@
+import JSZip from 'jszip';
+import type { ImportedRowPreview } from '../types';
+import { decodeCodiceFiscale } from './codiceFiscaleCodec';
+import { parseExcelRows } from './validation';
+
+export interface AcsiSyncMemberData {
+  cognome: string;
+  nome: string;
+  cf: string;
+  email: string;
+  telefono: string;
+  dataNascita?: string;
+  luogoNascita?: string;
+  sesso?: string;
+}
+
+export interface AcsiExtractorOptions {
+  clubId: string;
+  apiBaseUrl: string;
+  enrolledState: string;
+  totalPages: number;
+  includeDetails: boolean;
+}
+
+function flattenAcsiRecord(record: Record<string, unknown>): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...record };
+  const nestedKeys = ['detail', 'details', 'view', 'user', 'anagrafica', 'enrolled_user', 'member'];
+  for (const key of nestedKeys) {
+    const sub = record[key];
+    if (sub && typeof sub === 'object' && !Array.isArray(sub)) {
+      for (const [k, v] of Object.entries(sub as Record<string, unknown>)) {
+        if (merged[k] === undefined || merged[k] === null || String(merged[k]).trim() === '') {
+          merged[k] = v;
+        }
+      }
+    }
+  }
+
+  // Normalize common ACSI view/index aliases before passing to parseExcelRows
+  const pickFirst = (keys: string[]): unknown => {
+    for (const k of keys) {
+      const found = Object.keys(merged).find(
+        (mk) => mk.toLowerCase() === k.toLowerCase()
+      );
+      if (
+        found &&
+        merged[found] !== undefined &&
+        merged[found] !== null &&
+        String(merged[found]).trim() !== ''
+      ) {
+        return merged[found];
+      }
+    }
+    return undefined;
+  };
+
+  const out: Record<string, unknown> = { ...merged };
+  const surname = pickFirst(['surname', 'cognome', 'last_name', 'lastName']);
+  const name = pickFirst(['name', 'nome', 'first_name', 'firstName']);
+  const taxcode = pickFirst([
+    'taxcode',
+    'tax_code',
+    'fiscal_code',
+    'fiscalcode',
+    'codice_fiscale',
+    'codiceFiscale',
+    'cf',
+  ]);
+  const email = pickFirst(['email', 'e_mail', 'mail', 'pec']);
+  const phone = pickFirst([
+    'cellulare',
+    'telefono',
+    'phone',
+    'mobile',
+    'cellphone',
+    'cell_phone',
+    'telephone',
+    'phone_number',
+    'tel',
+  ]);
+  const id = pickFirst(['id', 'idenrolleduser', 'id_enrolled_user']);
+  const cardnumber = pickFirst(['cardnumber', 'card_number', 'tessera', 'numero_tessera']);
+  const createdAt = pickFirst(['created_at', 'createdAt', 'data_registrazione', 'date']);
+
+  if (surname !== undefined) out.surname = surname;
+  if (name !== undefined) out.name = name;
+  if (taxcode !== undefined) out.taxcode = taxcode;
+  if (email !== undefined) out.email = email;
+  if (phone !== undefined) out.telefono = phone;
+  if (id !== undefined) out.id = id;
+  if (cardnumber !== undefined) out.cardnumber = cardnumber;
+  if (createdAt !== undefined) out.created_at = createdAt;
+
+  return out;
+}
+
+export function extractAcsiArrayFromJson(parsed: unknown): Record<string, unknown>[] {
+  if (Array.isArray(parsed)) {
+    return parsed.filter(
+      (item): item is Record<string, unknown> =>
+        Boolean(item) && typeof item === 'object' && !Array.isArray(item)
+    );
+  }
+
+  if (parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>;
+    const candidateKeys = ['data', 'items', 'rows', 'results', 'records', 'tesserati', 'soci'];
+    for (const k of candidateKeys) {
+      const val = obj[k];
+      if (Array.isArray(val)) {
+        return extractAcsiArrayFromJson(val);
+      }
+      if (val && typeof val === 'object') {
+        const nested = extractAcsiArrayFromJson(val);
+        if (nested.length > 0) return nested;
+      }
+    }
+
+    // Single socio / view response object
+    if (
+      obj.taxcode !== undefined ||
+      obj.cf !== undefined ||
+      obj.codice_fiscale !== undefined ||
+      obj.surname !== undefined ||
+      obj.cognome !== undefined
+    ) {
+      return [obj];
+    }
+  }
+
+  return [];
+}
+
+export function parseAcsiJsonToRows(rawInput: string | unknown): ImportedRowPreview[] {
+  const parsed =
+    typeof rawInput === 'string' ? JSON.parse(rawInput.trim()) : rawInput;
+  const records = extractAcsiArrayFromJson(parsed);
+  if (records.length === 0) return [];
+  const normalizedRecords = records.map(flattenAcsiRecord);
+  return parseExcelRows(normalizedRecords);
+}
+
+export function buildAcsiExtractorScript(options: AcsiExtractorOptions): string {
+  const clubId = (options.clubId || '129056').replace(/[^0-9]/g, '') || '129056';
+  const totalPages = Math.max(1, Math.min(500, Math.floor(options.totalPages || 1)));
+  const apiBase = (options.apiBaseUrl || 'https://acsionline.org/api').replace(/\/+$/, '');
+  const state = options.enrolledState || 'In Bozza';
+  const includeDetails = Boolean(options.includeDetails);
+
+  return `(async () => {
+  const CLUB_ID = ${JSON.stringify(clubId)};
+  const TOTAL_PAGES = ${totalPages};
+  const FALLBACK_API_BASE = ${JSON.stringify(apiBase)};
+  const ENROLLED_STATE = ${JSON.stringify(state)};
+  const INCLUDE_DETAILS = ${JSON.stringify(includeDetails)};
+
+  const detectIndexUrl = () => {
+    try {
+      const entries = performance.getEntriesByType('resource') || [];
+      const hit = [...entries].reverse().find((e) =>
+        typeof e.name === 'string' && e.name.includes('enrolled-user-draft/index')
+      );
+      if (hit) return hit.name;
+    } catch {}
+    return '';
+  };
+
+  const detectToken = () => {
+    const storages = [window.localStorage, window.sessionStorage];
+    for (const st of storages) {
+      try {
+        for (let i = 0; i < st.length; i++) {
+          const k = st.key(i);
+          if (!k) continue;
+          const v = st.getItem(k) || '';
+          if (/^Bearer\\s+eyJ/i.test(v)) return v.trim();
+          if (/^eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\./.test(v)) return 'Bearer ' + v.trim();
+          if (v.startsWith('{')) {
+            try {
+              const obj = JSON.parse(v);
+              const t = obj?.token || obj?.access_token || obj?.jwt || obj?.data?.token;
+              if (typeof t === 'string' && t.length > 20) {
+                return t.startsWith('Bearer ') ? t : 'Bearer ' + t;
+              }
+            } catch {}
+          }
+        }
+      } catch {}
+    }
+    return '';
+  };
+
+  let authHeader = detectToken();
+  if (!authHeader) {
+    const entered = window.prompt(
+      'Incolla il token Authorization (Bearer ...) copiato da Rete -> Intestazioni -> authorization:'
+    );
+    if (!entered || !entered.trim()) {
+      console.warn('[DIS_ASTER ACSI] Operazione annullata: token mancante.');
+      return;
+    }
+    authHeader = entered.trim().startsWith('Bearer ') ? entered.trim() : 'Bearer ' + entered.trim();
+  }
+
+  const detectedUrl = detectIndexUrl();
+  let apiPrefix = FALLBACK_API_BASE;
+  let baseQuery = new URLSearchParams({ idsportingclub: CLUB_ID });
+  if (detectedUrl) {
+    try {
+      const u = new URL(detectedUrl);
+      apiPrefix = u.origin + u.pathname.replace(/\\/enrolled-user-draft\\/index.*$/, '');
+      baseQuery = new URLSearchParams(u.search);
+    } catch {}
+  }
+
+  const fetchJson = async (url) => {
+    const res = await fetch(url, {
+      method: 'GET',
+      mode: 'cors',
+      credentials: 'omit',
+      headers: {
+        Authorization: authHeader,
+        Accept: 'application/json',
+      },
+    });
+    if (!res.ok) {
+      throw new Error('HTTP ' + res.status + ' su ' + url);
+    }
+    return res.json();
+  };
+
+  const rows = [];
+  console.log('[DIS_ASTER ACSI] Avvio estrazione pagine: 1..' + TOTAL_PAGES + ' da ' + apiPrefix);
+
+  for (let page = 1; page <= TOTAL_PAGES; page++) {
+    const q = new URLSearchParams(baseQuery);
+    q.set('page', String(page));
+    if (!q.get('idsportingclub')) q.set('idsportingclub', CLUB_ID);
+    const listUrl = apiPrefix + '/enrolled-user-draft/index?' + q.toString();
+    const json = await fetchJson(listUrl);
+    const pageItems = Array.isArray(json?.data)
+      ? json.data
+      : Array.isArray(json?.data?.data)
+      ? json.data.data
+      : Array.isArray(json)
+      ? json
+      : [];
+
+    if (pageItems.length === 0) break;
+    rows.push(...pageItems);
+    console.log('[DIS_ASTER ACSI] Pagina ' + page + '/' + TOTAL_PAGES + ' -> ' + rows.length + ' tesserati');
+    const lastPage = json?.last_page || json?.data?.last_page;
+    if (typeof lastPage === 'number' && page >= lastPage) break;
+    await new Promise((r) => setTimeout(r, 120));
+  }
+
+  if (INCLUDE_DETAILS && rows.length > 0) {
+    console.log('[DIS_ASTER ACSI] Scaricamento dettagli (email/telefono) per ' + rows.length + ' schede...');
+    for (let i = 0; i < rows.length; i++) {
+      const item = rows[i];
+      const id = item?.id;
+      if (!id) continue;
+      try {
+        const dq = new URLSearchParams({
+          id: String(id),
+          idsportingclub: CLUB_ID,
+          enrolledstate: ENROLLED_STATE,
+        });
+        const detail = await fetchJson(apiPrefix + '/enrolled-user-draft/view?' + dq.toString());
+        const detailObj = detail?.data && typeof detail.data === 'object' ? detail.data : detail;
+        rows[i] = { ...item, ...(detailObj && !Array.isArray(detailObj) ? detailObj : {}), detail: detailObj };
+      } catch (err) {
+        console.warn('[DIS_ASTER ACSI] Dettaglio saltato per ID ' + id, err);
+      }
+      if ((i + 1) % 25 === 0) {
+        console.log('[DIS_ASTER ACSI] Dettagli: ' + (i + 1) + '/' + rows.length);
+      }
+      await new Promise((r) => setTimeout(r, 140));
+    }
+  }
+
+  const blob = new Blob([JSON.stringify(rows, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'acsi_tesserati_completi.json';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  console.log('[DIS_ASTER ACSI] Completato! File scaricato: acsi_tesserati_completi.json (' + rows.length + ' record)');
+})();`;
+}
+
+export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
+  const cfDecoded = member.cf ? decodeCodiceFiscale(member.cf) : null;
+  const payload: AcsiSyncMemberData = {
+    cognome: (member.cognome || '').trim().toUpperCase(),
+    nome: (member.nome || '').trim().toUpperCase(),
+    cf: (member.cf || '').trim().toUpperCase(),
+    email: (member.email || '').trim().toLowerCase(),
+    telefono: (member.telefono || '').trim(),
+    dataNascita: member.dataNascita || cfDecoded?.dataNascita || '',
+    luogoNascita: member.luogoNascita || cfDecoded?.luogoNascita || '',
+    sesso: member.sesso || cfDecoded?.sesso || '',
+  };
+
+  return `(() => {
+  const data = ${JSON.stringify(payload)};
+  const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const labelFor = (el) => {
+    const id = el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null;
+    const parentLabel = el.closest('label');
+    const formGroup = el.closest('.form-group, .v-input, .el-form-item, div');
+    const groupLabel = formGroup ? formGroup.querySelector('label') : null;
+    return norm([
+      id?.textContent,
+      parentLabel?.textContent,
+      groupLabel?.textContent,
+      el.getAttribute('placeholder'),
+      el.getAttribute('aria-label'),
+      el.getAttribute('name'),
+      el.id,
+    ].filter(Boolean).join(' '));
+  };
+  const setVal = (el, val) => {
+    if (!el || val === undefined || val === null || val === '') return false;
+    const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+    if (desc && desc.set) desc.set.call(el, val);
+    else el.value = val;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new Event('blur', { bubbles: true }));
+    return true;
+  };
+  const inputs = [...document.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select')];
+  let filled = 0;
+  for (const el of inputs) {
+    const hint = labelFor(el);
+    if (!hint) continue;
+    if ((hint.includes('cognome') || hint.includes('surname')) && setVal(el, data.cognome)) filled++;
+    else if ((hint.includes('nome') || hint.includes('first name')) && !hint.includes('cognome') && setVal(el, data.nome)) filled++;
+    else if ((hint.includes('codice fiscale') || hint.includes('taxcode') || hint === 'cf') && setVal(el, data.cf)) filled++;
+    else if ((hint.includes('email') || hint.includes('mail')) && setVal(el, data.email)) filled++;
+    else if ((hint.includes('cellulare') || hint.includes('telefono') || hint.includes('mobile') || hint.includes('phone')) && setVal(el, data.telefono)) filled++;
+    else if ((hint.includes('data di nascita') || hint.includes('data nascita')) && setVal(el, data.dataNascita)) filled++;
+  }
+  console.log('[DIS_ASTER] Campi compilati su ACSI:', filled);
+})();`;
+}
+
+export function buildReadAcsiConsoleScript(): string {
+  return `(() => {
+  const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const labelFor = (el) => {
+    const id = el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null;
+    const parentLabel = el.closest('label');
+    const formGroup = el.closest('.form-group, .v-input, .el-form-item, div');
+    const groupLabel = formGroup ? formGroup.querySelector('label') : null;
+    return norm([
+      id?.textContent,
+      parentLabel?.textContent,
+      groupLabel?.textContent,
+      el.getAttribute('placeholder'),
+      el.getAttribute('aria-label'),
+      el.getAttribute('name'),
+      el.id,
+    ].filter(Boolean).join(' '));
+  };
+  const out = { cognome: '', nome: '', cf: '', email: '', telefono: '' };
+  for (const el of document.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select')) {
+    const val = (el.value || '').trim();
+    if (!val) continue;
+    const hint = labelFor(el);
+    if (!out.cognome && (hint.includes('cognome') || hint.includes('surname'))) out.cognome = val.toUpperCase();
+    else if (!out.nome && (hint.includes('nome') || hint.includes('first name')) && !hint.includes('cognome')) out.nome = val.toUpperCase();
+    else if (!out.cf && (hint.includes('codice fiscale') || hint.includes('taxcode') || hint === 'cf')) out.cf = val.toUpperCase();
+    else if (!out.email && (hint.includes('email') || hint.includes('mail'))) out.email = val.toLowerCase();
+    else if (!out.telefono && (hint.includes('cellulare') || hint.includes('telefono') || hint.includes('mobile') || hint.includes('phone'))) out.telefono = val;
+  }
+  const text = JSON.stringify(out, null, 2);
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => {});
+  console.log('[DIS_ASTER] Dati letti da ACSI (copiati negli appunti se consentito):\\n' + text);
+  return out;
+})();`;
+}
+
+export async function generateAcsiChromeExtensionZip(): Promise<Blob> {
+  const zip = new JSZip();
+
+  const manifest = {
+    manifest_version: 3,
+    name: 'APS DIS_ASTER ↔ ACSI Online Sync',
+    version: '1.0.0',
+    description:
+      'Sincronizza in tempo reale i campi socio tra acsionline.org e il modulo APS DIS_ASTER (tessere-disaster).',
+    permissions: ['storage', 'tabs'],
+    host_permissions: [
+      'https://www.acsionline.org/*',
+      'https://acsionline.org/*',
+      'https://paciu17-beep.github.io/*',
+      'https://*.run.app/*',
+    ],
+    background: {
+      service_worker: 'background.js',
+    },
+    content_scripts: [
+      {
+        matches: [
+          'https://www.acsionline.org/*',
+          'https://acsionline.org/*',
+          'https://paciu17-beep.github.io/*',
+          'https://*.run.app/*',
+        ],
+        js: ['content.js'],
+        all_frames: true,
+        run_at: 'document_idle',
+      },
+    ],
+    action: {
+      default_title: 'DIS_ASTER ↔ ACSI Sync',
+      default_popup: 'popup.html',
+    },
+  };
+
+  const backgroundJs = `const DEFAULT_STATE = {
+  syncEnabled: true,
+  lastData: null,
+  lastDirection: '',
+  updatedAt: 0
+};
+
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.storage.local.get(['syncEnabled'], (res) => {
+    if (typeof res.syncEnabled !== 'boolean') {
+      chrome.storage.local.set(DEFAULT_STATE);
+    }
+  });
+});
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || !msg.type) return false;
+
+  if (msg.type === 'SYNC_UPDATE' && msg.data) {
+    chrome.storage.local.get(['syncEnabled'], (res) => {
+      if (res.syncEnabled === false) {
+        sendResponse({ ok: false, disabled: true });
+        return;
+      }
+      const record = {
+        lastData: msg.data,
+        lastDirection: msg.direction || '',
+        updatedAt: Date.now()
+      };
+      chrome.storage.local.set(record, () => {
+        chrome.tabs.query({}, (tabs) => {
+          for (const tab of tabs) {
+            if (!tab.id || (sender.tab && tab.id === sender.tab.id)) continue;
+            chrome.tabs.sendMessage(tab.id, {
+              type: 'APPLY_SYNC_DATA',
+              direction: msg.direction,
+              data: msg.data
+            }).catch(() => {});
+          }
+        });
+        sendResponse({ ok: true });
+      });
+    });
+    return true;
+  }
+
+  if (msg.type === 'MANUAL_PUSH_TO_TABS' && msg.target) {
+    chrome.storage.local.get(['lastData'], (res) => {
+      if (!res.lastData) {
+        sendResponse({ ok: false, empty: true });
+        return;
+      }
+      chrome.tabs.query({}, (tabs) => {
+        for (const tab of tabs) {
+          if (!tab.id) continue;
+          chrome.tabs.sendMessage(tab.id, {
+            type: 'APPLY_SYNC_DATA',
+            direction: msg.target === 'acsi' ? 'APP_TO_ACSI' : 'ACSI_TO_APP',
+            data: res.lastData,
+            force: true
+          }).catch(() => {});
+        }
+        sendResponse({ ok: true });
+      });
+    });
+    return true;
+  }
+
+  return false;
+});`;
+
+  const contentJs = `(() => {
+  const isAcsiSite = /(^|\\.)acsionline\\.org$/i.test(window.location.hostname);
+  let suppressUntil = 0;
+  let lastFingerprint = '';
+  let debounceTimer = null;
+
+  const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+  const fingerprint = (d) =>
+    [d?.cognome || '', d?.nome || '', d?.cf || '', d?.email || '', d?.telefono || ''].join('|');
+
+  const getHint = (el) => {
+    const idLabel = el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null;
+    const parentLabel = el.closest('label');
+    const wrapper = el.closest('.form-group, .v-input, .el-form-item, .row, div');
+    const wrapperLabel = wrapper ? wrapper.querySelector('label') : null;
+    return norm([
+      idLabel?.textContent,
+      parentLabel?.textContent,
+      wrapperLabel?.textContent,
+      el.getAttribute('placeholder'),
+      el.getAttribute('aria-label'),
+      el.getAttribute('name'),
+      el.id,
+    ].filter(Boolean).join(' '));
+  };
+
+  const setNativeValue = (el, val) => {
+    if (!el || val === undefined || val === null) return;
+    const next = String(val);
+    if (el.value === next) return;
+    const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+    if (desc && desc.set) desc.set.call(el, next);
+    else el.value = next;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new Event('blur', { bubbles: true }));
+  };
+
+  const readAcsiFields = () => {
+    const data = { cognome: '', nome: '', cf: '', email: '', telefono: '', dataNascita: '' };
+    const fields = document.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select');
+    for (const el of fields) {
+      const val = (el.value || '').trim();
+      if (!val) continue;
+      const hint = getHint(el);
+      if (!hint) continue;
+      if (!data.cognome && (hint.includes('cognome') || hint.includes('surname'))) data.cognome = val.toUpperCase();
+      else if (!data.nome && (hint.includes('nome') || hint.includes('first name')) && !hint.includes('cognome')) data.nome = val.toUpperCase();
+      else if (!data.cf && (hint.includes('codice fiscale') || hint.includes('taxcode') || hint === 'cf')) data.cf = val.toUpperCase();
+      else if (!data.email && (hint.includes('email') || hint.includes('mail'))) data.email = val.toLowerCase();
+      else if (!data.telefono && (hint.includes('cellulare') || hint.includes('telefono') || hint.includes('mobile') || hint.includes('phone'))) data.telefono = val;
+      else if (!data.dataNascita && (hint.includes('data di nascita') || hint.includes('data nascita'))) data.dataNascita = val;
+    }
+    return data;
+  };
+
+  const fillAcsiFields = (data) => {
+    if (!data) return;
+    suppressUntil = Date.now() + 700;
+    const fields = document.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select');
+    for (const el of fields) {
+      const hint = getHint(el);
+      if (!hint) continue;
+      if ((hint.includes('cognome') || hint.includes('surname')) && data.cognome) setNativeValue(el, data.cognome);
+      else if ((hint.includes('nome') || hint.includes('first name')) && !hint.includes('cognome') && data.nome) setNativeValue(el, data.nome);
+      else if ((hint.includes('codice fiscale') || hint.includes('taxcode') || hint === 'cf') && data.cf) setNativeValue(el, data.cf);
+      else if ((hint.includes('email') || hint.includes('mail')) && data.email) setNativeValue(el, data.email);
+      else if ((hint.includes('cellulare') || hint.includes('telefono') || hint.includes('mobile') || hint.includes('phone')) && data.telefono) setNativeValue(el, data.telefono);
+      else if ((hint.includes('data di nascita') || hint.includes('data nascita')) && data.dataNascita) setNativeValue(el, data.dataNascita);
+    }
+  };
+
+  if (isAcsiSite) {
+    const pushFromAcsi = () => {
+      if (Date.now() < suppressUntil) return;
+      const data = readAcsiFields();
+      if (!data.cognome && !data.nome && !data.cf && !data.email && !data.telefono) return;
+      const fp = fingerprint(data);
+      if (fp === lastFingerprint) return;
+      lastFingerprint = fp;
+      chrome.runtime.sendMessage({ type: 'SYNC_UPDATE', direction: 'ACSI_TO_APP', data }).catch(() => {});
+    };
+    document.addEventListener('input', () => {
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(pushFromAcsi, 300);
+    }, true);
+    document.addEventListener('change', () => {
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(pushFromAcsi, 150);
+    }, true);
+  } else {
+    window.addEventListener('message', (event) => {
+      if (event.origin !== window.location.origin) return;
+      const payload = event.data;
+      if (!payload || payload.source !== 'DISASTER_TESSERE_APP' || payload.type !== 'APP_TO_ACSI') return;
+      if (Date.now() < suppressUntil) return;
+      const fp = fingerprint(payload.data);
+      if (fp === lastFingerprint) return;
+      lastFingerprint = fp;
+      chrome.runtime.sendMessage({ type: 'SYNC_UPDATE', direction: 'APP_TO_ACSI', data: payload.data }).catch(() => {});
+    });
+  }
+
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (!msg) return false;
+    if (msg.type === 'APPLY_SYNC_DATA' && msg.data) {
+      if (isAcsiSite && (msg.direction === 'APP_TO_ACSI' || msg.force)) {
+        lastFingerprint = fingerprint(msg.data);
+        fillAcsiFields(msg.data);
+        sendResponse({ ok: true });
+      } else if (!isAcsiSite && (msg.direction === 'ACSI_TO_APP' || msg.force)) {
+        suppressUntil = Date.now() + 700;
+        lastFingerprint = fingerprint(msg.data);
+        window.postMessage(
+          { source: 'DISASTER_ACSI_EXT', type: 'ACSI_TO_APP', data: msg.data },
+          window.location.origin
+        );
+        sendResponse({ ok: true });
+      }
+    }
+    if (msg.type === 'READ_ACSI_NOW' && isAcsiSite) {
+      const data = readAcsiFields();
+      chrome.runtime.sendMessage({ type: 'SYNC_UPDATE', direction: 'ACSI_TO_APP', data }).catch(() => {});
+      sendResponse({ ok: true, data });
+    }
+    return false;
+  });
+})();`;
+
+  const popupHtml = `<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8" />
+  <title>DIS_ASTER ↔ ACSI Sync</title>
+  <style>
+    body { margin: 0; padding: 14px; width: 290px; font-family: system-ui, sans-serif; background: #13161c; color: #f4f4f5; }
+    h1 { font-size: 14px; margin: 0 0 6px; color: #fbbf24; }
+    p { font-size: 12px; color: #a1a1aa; margin: 0 0 12px; line-height: 1.4; }
+    .card { background: #1c2029; border: 1px solid #2b303d; border-radius: 8px; padding: 10px; margin-bottom: 10px; font-size: 12px; }
+    .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    button { width: 100%; padding: 8px 10px; border-radius: 6px; border: 0; font-weight: 600; font-size: 12px; cursor: pointer; margin-top: 6px; }
+    .primary { background: #f59e0b; color: #09090b; }
+    .secondary { background: #272b36; color: #e4e4e7; }
+    .mono { font-family: monospace; color: #e4e4e7; word-break: break-all; }
+  </style>
+</head>
+<body>
+  <h1>APS DIS_ASTER ↔ ACSI</h1>
+  <p>Sincronizza automaticamente i campi tra ACSI Online e il modulo tesseramento.</p>
+  <div class="card">
+    <div class="row">
+      <span>Sync automatica</span>
+      <input id="toggleSync" type="checkbox" checked />
+    </div>
+  </div>
+  <div class="card" id="preview">Nessun dato sincronizzato ancora.</div>
+  <button id="pushToAcsi" class="primary" type="button">Compila scheda su ACSI</button>
+  <button id="readFromAcsi" class="secondary" type="button">Leggi scheda da ACSI</button>
+  <script src="popup.js"></script>
+</body>
+</html>`;
+
+  const popupJs = `const toggleEl = document.getElementById('toggleSync');
+const previewEl = document.getElementById('preview');
+
+function renderState() {
+  chrome.storage.local.get(['syncEnabled', 'lastData'], (res) => {
+    toggleEl.checked = res.syncEnabled !== false;
+    if (res.lastData) {
+      const d = res.lastData;
+      previewEl.innerHTML =
+        '<strong>' + (d.cognome || '') + ' ' + (d.nome || '') + '</strong><br/>' +
+        '<span class="mono">' + (d.cf || 'CF mancante') + '</span><br/>' +
+        '<span>' + (d.email || '') + (d.telefono ? ' · ' + d.telefono : '') + '</span>';
+    }
+  });
+}
+
+toggleEl.addEventListener('change', () => {
+  chrome.storage.local.set({ syncEnabled: toggleEl.checked });
+});
+
+document.getElementById('pushToAcsi').addEventListener('click', () => {
+  chrome.runtime.sendMessage({ type: 'MANUAL_PUSH_TO_TABS', target: 'acsi' }, () => window.close());
+});
+
+document.getElementById('readFromAcsi').addEventListener('click', () => {
+  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+    const tab = tabs[0];
+    if (tab?.id) {
+      chrome.tabs.sendMessage(tab.id, { type: 'READ_ACSI_NOW' }, () => {
+        chrome.runtime.sendMessage({ type: 'MANUAL_PUSH_TO_TABS', target: 'app' }, () => window.close());
+      });
+    }
+  });
+});
+
+renderState();`;
+
+  zip.file('manifest.json', JSON.stringify(manifest, null, 2));
+  zip.file('background.js', backgroundJs);
+  zip.file('content.js', contentJs);
+  zip.file('popup.html', popupHtml);
+  zip.file('popup.js', popupJs);
+
+  return zip.generateAsync({ type: 'blob' });
+}

@@ -18,6 +18,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Chrome,
   Download,
   FileDown,
   Hash,
@@ -30,6 +31,7 @@ import {
   Search,
   ShieldCheck,
   Square,
+  Terminal,
   Trash2,
   Upload,
   UserCheck,
@@ -39,6 +41,10 @@ import {
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import type { AssociationSettings, ImportedRowPreview, Socio } from '../types';
+import {
+  parseAcsiJsonToRows,
+  type AcsiSyncMemberData,
+} from '../utils/acsiBridge';
 import { getSocioBirthInfo } from '../utils/codiceFiscaleCodec';
 import { esportaSociExcel } from '../utils/excelExport';
 import {
@@ -48,6 +54,7 @@ import {
 } from '../utils/membershipExpiry';
 import { generaRicevutaPDF, generaSocioPDF } from '../utils/pdfGenerator';
 import { parseExcelRows } from '../utils/validation';
+import { AcsiToolsModal } from './AcsiToolsModal';
 import { AdminQrPdfModal } from './AdminQrPdfModal';
 import { CfBarcode } from './CfBarcode';
 import { TesseraSocioCard } from './TesseraSocioCard';
@@ -154,6 +161,10 @@ export function LineupArchivio({
   );
   const [importError, setImportError] = useState<string | null>(null);
   const [isImporting, setIsImporting] = useState(false);
+  const [updateExistingOnImport, setUpdateExistingOnImport] = useState(true);
+  const [acsiToolsOpen, setAcsiToolsOpen] = useState(false);
+  const [acsiToolsTab, setAcsiToolsTab] = useState<'sync' | 'extractor' | 'import'>('extractor');
+  const [acsiSyncMember, setAcsiSyncMember] = useState<AcsiSyncMemberData | undefined>(undefined);
   const [codeModal, setCodeModal] = useState<{
     socio: Socio;
     mode: 'barcode' | 'qr';
@@ -265,6 +276,31 @@ export function LineupArchivio({
     } finally {
       setIsSavingCessazione(false);
     }
+  };
+
+  const handleOpenAcsiForSocio = (s: Socio) => {
+    const birth = getSocioBirthInfo(s);
+    const payload: AcsiSyncMemberData = {
+      cognome: (s.cognome || '').trim().toUpperCase(),
+      nome: (s.nome || '').trim().toUpperCase(),
+      cf: (s.cf || '').trim().toUpperCase(),
+      email: (s.email || '').trim().toLowerCase(),
+      telefono: (s.telefono || '').trim(),
+      dataNascita: birth.dataNascita || '',
+      luogoNascita: birth.luogoNascita || '',
+      sesso: birth.sesso || '',
+    };
+    window.postMessage(
+      {
+        source: 'DISASTER_TESSERE_APP',
+        type: 'APP_TO_ACSI',
+        data: payload,
+      },
+      window.location.origin
+    );
+    setAcsiSyncMember(payload);
+    setAcsiToolsTab('sync');
+    setAcsiToolsOpen(true);
   };
 
   const handleAssignProgressivi = async () => {
@@ -829,8 +865,23 @@ export function LineupArchivio({
 
     setImportError(null);
     try {
+      const lowerName = file.name.toLowerCase();
+      if (lowerName.endsWith('.json')) {
+        const text = await file.text();
+        const parsed = parseAcsiJsonToRows(text);
+        if (parsed.length === 0) {
+          setImportError('Il file JSON non contiene nominativi validi.');
+          return;
+        }
+        setImportPreview(parsed);
+        return;
+      }
+
       const buffer = await file.arrayBuffer();
-      const workbook = XLSX.read(new Uint8Array(buffer), { type: 'array' });
+      const isCsv = lowerName.endsWith('.csv');
+      const workbook = isCsv
+        ? XLSX.read(new TextDecoder('utf-8').decode(buffer), { type: 'string' })
+        : XLSX.read(new Uint8Array(buffer), { type: 'array' });
       const firstSheet = workbook.SheetNames[0];
       if (!firstSheet) {
         setImportError('Il file Excel selezionato non contiene fogli validi.');
@@ -844,9 +895,13 @@ export function LineupArchivio({
         return;
       }
       const parsed = parseExcelRows(rawData);
+      if (parsed.length === 0) {
+        setImportError('Il foglio Excel non contiene righe compilate.');
+        return;
+      }
       setImportPreview(parsed);
     } catch {
-      setImportError('Impossibile leggere il file Excel selezionato.');
+      setImportError('Impossibile leggere il file Excel o JSON selezionato.');
     }
   };
 
@@ -859,43 +914,109 @@ export function LineupArchivio({
     const todayFormatted = formatItalianDate(new Date());
 
     try {
-      for (let i = 0; i < validRows.length; i += FIRESTORE_BATCH_CHUNK) {
-        const chunk = validRows.slice(i, i + FIRESTORE_BATCH_CHUNK);
-        const batch = writeBatch(db);
-        for (const row of chunk) {
-          const ref = doc(collection(db, 'soci'));
-          const payload: Record<string, unknown> = {
-            cognome: row.cognome,
-            nome: row.nome,
-            cf: row.cf,
-            email: row.email,
-            telefono: row.telefono,
-            consenso24: row.consenso24,
-            consenso25: row.consenso25,
-            autorizzazioneImmagine: row.autorizzazioneImmagine,
-            accettoStatuto: true,
-            accettoPrivacy: true,
-            data_registrazione: todayFormatted,
-            submittedByUid: user.uid,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          };
-          if (
-            typeof row.numeroProgressivo === 'number' &&
-            Number.isInteger(row.numeroProgressivo) &&
-            row.numeroProgressivo >= 1 &&
-            row.numeroProgressivo <= 1000000
-          ) {
-            payload.numeroProgressivo = row.numeroProgressivo;
+      const existingByCf = new Map<string, Socio>();
+      if (updateExistingOnImport) {
+        const allExisting = await onExportAll();
+        for (const existing of allExisting) {
+          const cfKey = (existing.cf || '').trim().toUpperCase();
+          if (cfKey && !existingByCf.has(cfKey)) {
+            existingByCf.set(cfKey, existing);
           }
-          if (row.dataAmmissione) payload.dataAmmissione = row.dataAmmissione.slice(0, 20);
-          if (row.estremiDelibera) payload.estremiDelibera = row.estremiDelibera.slice(0, 120);
-          if (row.categoriaSocio) payload.categoriaSocio = row.categoriaSocio.slice(0, 40);
-          if (row.numeroTessera) payload.numeroTessera = row.numeroTessera.slice(0, 40);
-          if (row.dataCessazione) payload.dataCessazione = row.dataCessazione.slice(0, 20);
-          if (row.causaCessazione) payload.causaCessazione = row.causaCessazione.slice(0, 120);
+        }
+      }
 
-          batch.set(ref, payload);
+      type ImportAction =
+        | { kind: 'create'; payload: Record<string, unknown> }
+        | { kind: 'update'; id: string; payload: Record<string, unknown> };
+
+      const actions: ImportAction[] = [];
+
+      for (const row of validRows) {
+        const existing = updateExistingOnImport ? existingByCf.get(row.cf) : undefined;
+        if (existing) {
+          const updateFields: Record<string, unknown> = {};
+          if (!existing.email && row.email) updateFields.email = row.email;
+          if (!existing.telefono && row.telefono) updateFields.telefono = row.telefono;
+          if (!existing.numeroTessera && row.numeroTessera) {
+            updateFields.numeroTessera = row.numeroTessera.slice(0, 40);
+          }
+          if (!existing.tesseraFatta && row.tesseraFatta) {
+            updateFields.tesseraFatta = true;
+          }
+          if (!existing.quotaPagata && row.quotaPagata) {
+            updateFields.quotaPagata = true;
+          }
+          if (!existing.dataAmmissione && row.dataAmmissione) {
+            updateFields.dataAmmissione = row.dataAmmissione.slice(0, 20);
+          }
+          if (
+            row.dataRegistrazione &&
+            row.dataRegistrazione.length >= 8 &&
+            row.sourceFormat === 'acsi' &&
+            !existing.data_registrazione
+          ) {
+            updateFields.data_registrazione = row.dataRegistrazione;
+          }
+          if (Object.keys(updateFields).length > 0) {
+            updateFields.updatedAt = serverTimestamp();
+            actions.push({ kind: 'update', id: existing.id, payload: updateFields });
+          }
+          continue;
+        }
+
+        const payload: Record<string, unknown> = {
+          cognome: row.cognome,
+          nome: row.nome,
+          cf: row.cf,
+          email: row.email,
+          telefono: row.telefono,
+          consenso24: row.consenso24,
+          consenso25: row.consenso25,
+          autorizzazioneImmagine: row.autorizzazioneImmagine,
+          accettoStatuto: true,
+          accettoPrivacy: true,
+          data_registrazione:
+            row.dataRegistrazione && row.dataRegistrazione.length >= 8
+              ? row.dataRegistrazione
+              : todayFormatted,
+          submittedByUid: user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (
+          typeof row.numeroProgressivo === 'number' &&
+          Number.isInteger(row.numeroProgressivo) &&
+          row.numeroProgressivo >= 1 &&
+          row.numeroProgressivo <= 1000000
+        ) {
+          payload.numeroProgressivo = row.numeroProgressivo;
+        }
+        if (row.dataAmmissione) payload.dataAmmissione = row.dataAmmissione.slice(0, 20);
+        if (row.estremiDelibera) payload.estremiDelibera = row.estremiDelibera.slice(0, 120);
+        if (row.categoriaSocio) payload.categoriaSocio = row.categoriaSocio.slice(0, 40);
+        if (row.numeroTessera) payload.numeroTessera = row.numeroTessera.slice(0, 40);
+        if (typeof row.tesseraFatta === 'boolean') payload.tesseraFatta = row.tesseraFatta;
+        if (typeof row.quotaPagata === 'boolean') payload.quotaPagata = row.quotaPagata;
+        if (row.dataCessazione) payload.dataCessazione = row.dataCessazione.slice(0, 20);
+        if (row.causaCessazione) payload.causaCessazione = row.causaCessazione.slice(0, 120);
+
+        actions.push({ kind: 'create', payload });
+      }
+
+      let createdCount = 0;
+      let updatedCount = 0;
+
+      for (let i = 0; i < actions.length; i += FIRESTORE_BATCH_CHUNK) {
+        const chunk = actions.slice(i, i + FIRESTORE_BATCH_CHUNK);
+        const batch = writeBatch(db);
+        for (const act of chunk) {
+          if (act.kind === 'create') {
+            batch.set(doc(collection(db, 'soci')), act.payload);
+            createdCount++;
+          } else {
+            batch.update(doc(db, 'soci', act.id), act.payload);
+            updatedCount++;
+          }
         }
         try {
           await batch.commit();
@@ -903,9 +1024,16 @@ export function LineupArchivio({
           handleFirestoreError(err, OperationType.WRITE, 'soci');
         }
       }
+
       setImportPreview(null);
       void onRefreshCount();
-      onNotify(`Importati ${validRows.length} tesserati validi.`);
+      if (createdCount === 0 && updatedCount === 0) {
+        onNotify('Tutti i nominativi erano già presenti e aggiornati in archivio.');
+      } else {
+        onNotify(
+          `Importazione completata: ${createdCount} nuovi soci, ${updatedCount} aggiornati.`
+        );
+      }
     } finally {
       setIsImporting(false);
     }
@@ -984,17 +1112,30 @@ export function LineupArchivio({
 
             <button
               type="button"
+              onClick={() => {
+                setAcsiSyncMember(undefined);
+                setAcsiToolsTab('extractor');
+                setAcsiToolsOpen(true);
+              }}
+              className="inline-flex items-center justify-center gap-2 min-h-[40px] px-3.5 sm:px-4 py-2 bg-[#171a21] hover:bg-zinc-800 border border-[#272b36] text-zinc-100 text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Terminal className="w-4 h-4 text-amber-400" />
+              Strumenti ACSI
+            </button>
+
+            <button
+              type="button"
               onClick={() => fileInputRef.current?.click()}
               className="inline-flex items-center justify-center gap-2 min-h-[40px] px-3.5 sm:px-4 py-2 bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Upload className="w-4 h-4" />
-              Importa Excel
+              Importa Excel / JSON
             </button>
 
             <input
               ref={fileInputRef}
               type="file"
-              accept=".xlsx,.xls"
+              accept=".xlsx,.xls,.csv,.json"
               onChange={handleFileChange}
               className="hidden"
             />
@@ -1210,7 +1351,7 @@ export function LineupArchivio({
                               ·
                             </span>
                             <span className="font-mono text-xs text-zinc-400 tabular-nums">
-                              {socio.telefono}
+                              {socio.telefono || '—'}
                             </span>
                           </div>
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs tabular-nums">
@@ -1607,7 +1748,7 @@ export function LineupArchivio({
 
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-zinc-400">
                     <span className="font-mono text-zinc-300 tabular-nums">
-                      {s.telefono}
+                      {s.telefono || '—'}
                     </span>
                     <span className="text-zinc-600" aria-hidden="true">
                       ·
@@ -1752,8 +1893,16 @@ export function LineupArchivio({
                         </button>
                         <button
                           type="button"
+                          onClick={() => handleOpenAcsiForSocio(s)}
+                          className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-zinc-800 hover:bg-zinc-700 text-amber-300 border border-[#2d3240] text-xs font-medium rounded-md transition-colors cursor-pointer"
+                        >
+                          <Chrome className="w-3.5 h-3.5" />
+                          Invia ad ACSI
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => openCessazioneModal(s)}
-                          className={`col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 border text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                          className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 border text-xs font-medium rounded-md transition-colors cursor-pointer ${
                             cessato
                               ? 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-300'
                               : 'bg-zinc-800 hover:bg-zinc-700 border-[#2d3240] text-zinc-200'
@@ -1925,7 +2074,7 @@ export function LineupArchivio({
                       </td>
                       <td className="py-3 px-2.5 align-middle min-w-0">
                         <div className="font-mono text-xs text-zinc-200 tabular-nums truncate">
-                          {s.telefono}
+                          {s.telefono || '—'}
                         </div>
                         <div
                           title={s.email || undefined}
@@ -1981,6 +2130,16 @@ export function LineupArchivio({
                                 {s.tesseraFatta ? 'Tessera fatta' : 'Tessera da fare'}
                               </span>
                             </button>
+                            <div>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenAcsiForSocio(s)}
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-400 hover:text-amber-300 transition-colors cursor-pointer whitespace-nowrap"
+                              >
+                                <Chrome className="w-3 h-3 shrink-0" />
+                                <span>Invia a Bozza ACSI</span>
+                              </button>
+                            </div>
                             <div>
                               <button
                                 type="button"
@@ -2212,6 +2371,9 @@ export function LineupArchivio({
                   Anteprima Importazione Excel
                 </h2>
                 <p className="text-xs text-zinc-400 tabular-nums mt-0.5">
+                  {importPreview.some((r) => r.sourceFormat === 'acsi')
+                    ? 'Formato ACSI rilevato · '
+                    : ''}
                   {validImportCount} righe valide · {invalidImportCount} righe con
                   errori (verranno ignorate)
                 </p>
@@ -2240,6 +2402,8 @@ export function LineupArchivio({
                     </div>
                     <div className="text-xs text-zinc-400 font-mono tabular-nums mt-0.5">
                       CF: {row.cf || '—'} · Tel: {row.telefono || '—'}
+                      {row.numeroTessera ? ` · Tessera: ${row.numeroTessera}` : ''}
+                      {row.dataRegistrazione ? ` · Data: ${row.dataRegistrazione}` : ''}
                       {row.email ? ` · ${row.email}` : ''}
                     </div>
                   </div>
@@ -2256,25 +2420,39 @@ export function LineupArchivio({
               ))}
             </div>
 
-            <div className="px-6 py-4 border-t border-[#272b36] flex items-center justify-end gap-3">
-              <button
-                type="button"
-                disabled={isImporting}
-                onClick={() => setImportPreview(null)}
-                className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-sm font-medium rounded-lg transition-colors cursor-pointer"
-              >
-                Annulla
-              </button>
-              <button
-                type="button"
-                disabled={isImporting || validImportCount === 0}
-                onClick={() => void handleConfirmImport()}
-                className="inline-flex items-center gap-2 px-4 py-2 bg-amber-500 hover:bg-amber-400 disabled:bg-zinc-700 disabled:text-zinc-400 text-zinc-950 text-sm font-semibold rounded-lg transition-colors cursor-pointer"
-              >
-                {isImporting && <Loader2 className="w-4 h-4 animate-spin" />}
-                Importa {validImportCount}{' '}
-                {validImportCount === 1 ? 'socio' : 'soci'}
-              </button>
+            <div className="px-6 py-4 border-t border-[#272b36] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={updateExistingOnImport}
+                  onChange={(e) => setUpdateExistingOnImport(e.target.checked)}
+                  className="w-4 h-4 accent-amber-500 rounded"
+                />
+                <span>
+                  Aggiorna i soci già presenti con stesso CF (completa email/cellulare senza duplicati)
+                </span>
+              </label>
+
+              <div className="flex items-center justify-end gap-3 shrink-0">
+                <button
+                  type="button"
+                  disabled={isImporting}
+                  onClick={() => setImportPreview(null)}
+                  className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-sm font-medium rounded-lg transition-colors cursor-pointer"
+                >
+                  Annulla
+                </button>
+                <button
+                  type="button"
+                  disabled={isImporting || validImportCount === 0}
+                  onClick={() => void handleConfirmImport()}
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-amber-500 hover:bg-amber-400 disabled:bg-zinc-700 disabled:text-zinc-400 text-zinc-950 text-sm font-semibold rounded-lg transition-colors cursor-pointer"
+                >
+                  {isImporting && <Loader2 className="w-4 h-4 animate-spin" />}
+                  Importa {validImportCount}{' '}
+                  {validImportCount === 1 ? 'socio' : 'soci'}
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -2743,6 +2921,16 @@ export function LineupArchivio({
             </div>
           </div>
         </div>
+      )}
+
+      {acsiToolsOpen && (
+        <AcsiToolsModal
+          initialTab={acsiToolsTab}
+          currentMember={acsiSyncMember}
+          onParsedImportRows={(rows) => setImportPreview(rows)}
+          onNotify={onNotify}
+          onClose={() => setAcsiToolsOpen(false)}
+        />
       )}
     </div>
   );

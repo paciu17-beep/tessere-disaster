@@ -1,8 +1,10 @@
 import React, { useRef, useState } from 'react';
 import {
+  AlertCircle,
   Check,
   Chrome,
   ClipboardCopy,
+  Code2,
   Download,
   FileJson,
   Loader2,
@@ -32,17 +34,61 @@ interface AcsiToolsModalProps {
   onClose: () => void;
 }
 
+interface InlineFeedbackState {
+  tab: AcsiModalTab;
+  type: 'ok' | 'warn';
+  title: string;
+  steps?: string[];
+}
+
+interface ScriptPreviewState {
+  tab: 'sync' | 'extractor';
+  key: string;
+  label: string;
+  code: string;
+}
+
 function triggerBlobDownload(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
   a.download = fileName;
   a.rel = 'noopener';
-  a.style.display = 'none';
+  a.className = 'hidden';
   document.body.appendChild(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 40_000);
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback to hidden textarea + execCommand('copy')
+    }
+  }
+  try {
+    const activeEl = document.activeElement as HTMLElement | null;
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.className = 'fixed -left-[9999px] top-0 opacity-0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const copied = document.execCommand('copy');
+    ta.remove();
+    if (activeEl && typeof activeEl.focus === 'function') {
+      activeEl.focus();
+    }
+    return copied;
+  } catch {
+    return false;
+  }
 }
 
 export function AcsiToolsModal({
@@ -56,6 +102,9 @@ export function AcsiToolsModal({
   const [activeTab, setActiveTab] = useState<AcsiModalTab>(initialTab);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [downloadingExt, setDownloadingExt] = useState(false);
+  const [inlineStatus, setInlineStatus] = useState<InlineFeedbackState | null>(null);
+  const [scriptPreview, setScriptPreview] = useState<ScriptPreviewState | null>(null);
+  const previewTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Console read-from-ACSI paste box
   const [pastedFormJson, setPastedFormJson] = useState('');
@@ -81,15 +130,66 @@ export function AcsiToolsModal({
     telefono: '',
   };
 
-  const copyWithFeedback = async (key: string, text: string, okMsg: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedKey(key);
-      onNotify(okMsg);
-      setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
-    } catch {
-      onNotify('Copia automatica bloccata: seleziona e copia manualmente.');
+  const selectPreviewTextarea = () => {
+    setTimeout(() => {
+      const el = previewTextareaRef.current;
+      if (el) {
+        el.focus();
+        el.select();
+        el.setSelectionRange(0, el.value.length);
+      }
+    }, 30);
+  };
+
+  const copyScriptWithFeedback = async (params: {
+    tab: 'sync' | 'extractor';
+    key: string;
+    label: string;
+    text: string;
+    okTitle: string;
+    steps: string[];
+  }) => {
+    const ok = await copyTextToClipboard(params.text);
+    if (ok) {
+      setCopiedKey(params.key);
+      setInlineStatus({
+        tab: params.tab,
+        type: 'ok',
+        title: params.okTitle,
+        steps: params.steps,
+      });
+      onNotify(params.okTitle);
+      setTimeout(() => setCopiedKey((prev) => (prev === params.key ? null : prev)), 2500);
+    } else {
+      setScriptPreview({
+        tab: params.tab,
+        key: params.key,
+        label: params.label,
+        code: params.text,
+      });
+      setInlineStatus({
+        tab: params.tab,
+        type: 'warn',
+        title: 'Copia automatica bloccata dal browser: seleziona e premi Ctrl+C nel riquadro qui sotto.',
+      });
+      onNotify('Copia automatica bloccata: copia lo script dal riquadro manuale.');
+      selectPreviewTextarea();
     }
+  };
+
+  const toggleManualScript = (
+    tab: 'sync' | 'extractor',
+    key: string,
+    label: string,
+    code: string
+  ) => {
+    setScriptPreview((prev) => {
+      if (prev && prev.tab === tab && prev.key === key) {
+        return null;
+      }
+      selectPreviewTextarea();
+      return { tab, key, label, code };
+    });
   };
 
   const handleDownloadExtension = async () => {
@@ -98,9 +198,21 @@ export function AcsiToolsModal({
     try {
       const zipBlob = await generateAcsiChromeExtensionZip();
       triggerBlobDownload(zipBlob, 'Estensione_ACSI_DISASTER.zip');
-      onNotify('Estensione Chrome scaricata (.zip). Estraila e caricala in chrome://extensions.');
+      const msg = 'Estensione Chrome scaricata (.zip). Estraila e caricala in chrome://extensions.';
+      setInlineStatus({
+        tab: 'sync',
+        type: 'ok',
+        title: msg,
+      });
+      onNotify(msg);
     } catch {
-      onNotify('Impossibile generare lo ZIP dell’estensione Chrome.');
+      const msg = 'Impossibile generare lo ZIP dell’estensione Chrome.';
+      setInlineStatus({
+        tab: 'sync',
+        type: 'warn',
+        title: msg,
+      });
+      onNotify(msg);
     } finally {
       setDownloadingExt(false);
     }
@@ -115,6 +227,13 @@ export function AcsiToolsModal({
       },
       window.location.origin
     );
+    const msg =
+      'Dati inviati all’estensione Chrome. Se hai ACSI Online aperto nella scheda accanto (con estensione attiva), i campi vengono compilati subito.';
+    setInlineStatus({
+      tab: 'sync',
+      type: 'ok',
+      title: msg,
+    });
     onNotify('Dati inviati all’estensione Chrome (se aperta su ACSI Online).');
   };
 
@@ -179,6 +298,9 @@ export function AcsiToolsModal({
     includeDetails,
   });
 
+  const fillScript = buildFillAcsiConsoleScript(memberPayload);
+  const readScript = buildReadAcsiConsoleScript();
+
   const hasMemberData = Boolean(
     memberPayload.cognome ||
       memberPayload.nome ||
@@ -186,6 +308,74 @@ export function AcsiToolsModal({
       memberPayload.email ||
       memberPayload.telefono
   );
+
+  const renderInlineStatus = (tab: AcsiModalTab) => {
+    if (!inlineStatus || inlineStatus.tab !== tab) return null;
+    const isOk = inlineStatus.type === 'ok';
+    return (
+      <div
+        role="status"
+        className={`rounded-lg border px-3.5 py-3 text-xs space-y-1.5 ${
+          isOk
+            ? 'bg-emerald-950/50 border-emerald-700/60 text-emerald-100'
+            : 'bg-amber-950/50 border-amber-700/60 text-amber-100'
+        }`}
+      >
+        <div className="flex items-start gap-2 font-semibold">
+          {isOk ? (
+            <Check className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+          ) : (
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          )}
+          <span>{inlineStatus.title}</span>
+        </div>
+        {inlineStatus.steps && inlineStatus.steps.length > 0 && (
+          <ol className="list-decimal list-inside space-y-0.5 pl-6 text-emerald-200/90">
+            {inlineStatus.steps.map((step, idx) => (
+              <li key={idx}>{step}</li>
+            ))}
+          </ol>
+        )}
+      </div>
+    );
+  };
+
+  const renderManualScriptBox = (tab: 'sync' | 'extractor') => {
+    if (!scriptPreview || scriptPreview.tab !== tab) return null;
+    return (
+      <div className="bg-[#0e1015] border border-[#2d3240] rounded-lg p-3 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-medium text-zinc-300">
+            Codice manuale: <strong className="text-amber-300">{scriptPreview.label}</strong>
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={selectPreviewTextarea}
+              className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 border border-[#2d3240] text-[11px] font-medium text-zinc-200 cursor-pointer"
+            >
+              Seleziona tutto
+            </button>
+            <button
+              type="button"
+              onClick={() => setScriptPreview(null)}
+              className="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-400 hover:text-zinc-200 cursor-pointer"
+            >
+              Nascondi
+            </button>
+          </div>
+        </div>
+        <textarea
+          ref={previewTextareaRef}
+          readOnly
+          rows={4}
+          value={scriptPreview.code}
+          onFocus={(e) => e.currentTarget.select()}
+          className="w-full px-3 py-2 bg-[#090b0f] border border-[#272b36] rounded text-[11px] font-mono text-zinc-200 focus:outline-none focus:border-amber-500"
+        />
+      </div>
+    );
+  };
 
   return (
     <div
@@ -314,24 +504,36 @@ export function AcsiToolsModal({
                     <button
                       type="button"
                       onClick={handlePushNowToExtension}
-                      className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-[#2d3240] text-zinc-100 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                      className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap"
                     >
-                      <RefreshCw className="w-3.5 h-3.5 text-amber-400" />
+                      <RefreshCw className="w-3.5 h-3.5" />
                       Invia all&apos;estensione
                     </button>
                   )}
                 </div>
+
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  <strong>Con estensione installata:</strong> premi <span className="text-zinc-200">Invia all&apos;estensione</span>.{' '}
+                  <strong>Senza estensione:</strong> usa i pulsanti qui sotto per copiare lo script da incollare nella Console di ACSI (<span className="font-mono text-zinc-300">Ctrl + Maiusc + I</span>).
+                </p>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#272b36]">
                   <button
                     type="button"
                     disabled={!hasMemberData}
                     onClick={() =>
-                      void copyWithFeedback(
-                        'fill',
-                        buildFillAcsiConsoleScript(memberPayload),
-                        'Script "Compila ACSI" copiato! Incollalo in Console su Inserimento Tesserato.'
-                      )
+                      void copyScriptWithFeedback({
+                        tab: 'sync',
+                        key: 'fill',
+                        label: 'Compila ACSI',
+                        text: fillScript,
+                        okTitle: 'Script "Compila ACSI" copiato negli appunti!',
+                        steps: [
+                          'Passa alla scheda di ACSI Online nella schermata di inserimento tesserato.',
+                          'Premi Ctrl + Maiusc + I (su ChromeOS Flex) e apri la scheda Console.',
+                          'Se Chrome blocca l’incolla, scrivi "consenti incolla" + Invio, poi premi Ctrl + V e Invio.',
+                        ],
+                      })
                     }
                     className="inline-flex items-center justify-center gap-2 min-h-[40px] px-3.5 py-2 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 border border-[#2d3240] text-zinc-100 text-xs font-medium rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed"
                   >
@@ -340,18 +542,25 @@ export function AcsiToolsModal({
                     ) : (
                       <ClipboardCopy className="w-4 h-4 text-amber-400" />
                     )}
-                    Copia script &quot;Compila ACSI&quot;
+                    {copiedKey === 'fill' ? 'Script "Compila ACSI" copiato!' : 'Copia script "Compila ACSI"'}
                   </button>
 
                   {onApplyToForm && (
                     <button
                       type="button"
                       onClick={() =>
-                        void copyWithFeedback(
-                          'read',
-                          buildReadAcsiConsoleScript(),
-                          'Script "Leggi da ACSI" copiato! Eseguilo su ACSI e incolla qui sotto il risultato.'
-                        )
+                        void copyScriptWithFeedback({
+                          tab: 'sync',
+                          key: 'read',
+                          label: 'Leggi da ACSI',
+                          text: readScript,
+                          okTitle: 'Script "Leggi da ACSI" copiato negli appunti!',
+                          steps: [
+                            'Passa alla scheda di ACSI Online con i campi del socio aperti.',
+                            'Premi Ctrl + Maiusc + I → Console → incolla (Ctrl + V) + Invio.',
+                            'Incolla il risultato JSON nel riquadro qui sotto e clicca "Carica nel Modulo".',
+                          ],
+                        })
                       }
                       className="inline-flex items-center justify-center gap-2 min-h-[40px] px-3.5 py-2 bg-zinc-800 hover:bg-zinc-700 border border-[#2d3240] text-zinc-100 text-xs font-medium rounded-lg transition-colors cursor-pointer"
                     >
@@ -360,10 +569,40 @@ export function AcsiToolsModal({
                       ) : (
                         <ClipboardCopy className="w-4 h-4 text-amber-400" />
                       )}
-                      Copia script &quot;Leggi da ACSI&quot;
+                      {copiedKey === 'read' ? 'Script "Leggi da ACSI" copiato!' : 'Copia script "Leggi da ACSI"'}
                     </button>
                   )}
                 </div>
+
+                <div className="flex flex-wrap items-center gap-3 text-xs">
+                  {hasMemberData && (
+                    <button
+                      type="button"
+                      onClick={() => toggleManualScript('sync', 'fill', 'Compila ACSI', fillScript)}
+                      className="inline-flex items-center gap-1.5 text-zinc-400 hover:text-amber-300 cursor-pointer"
+                    >
+                      <Code2 className="w-3.5 h-3.5" />
+                      {scriptPreview?.tab === 'sync' && scriptPreview.key === 'fill'
+                        ? 'Nascondi codice "Compila ACSI"'
+                        : 'Mostra codice "Compila ACSI" per copia manuale'}
+                    </button>
+                  )}
+                  {onApplyToForm && (
+                    <button
+                      type="button"
+                      onClick={() => toggleManualScript('sync', 'read', 'Leggi da ACSI', readScript)}
+                      className="inline-flex items-center gap-1.5 text-zinc-400 hover:text-amber-300 cursor-pointer"
+                    >
+                      <Code2 className="w-3.5 h-3.5" />
+                      {scriptPreview?.tab === 'sync' && scriptPreview.key === 'read'
+                        ? 'Nascondi codice "Leggi da ACSI"'
+                        : 'Mostra codice "Leggi da ACSI"'}
+                    </button>
+                  )}
+                </div>
+
+                {renderInlineStatus('sync')}
+                {renderManualScriptBox('sync')}
 
                 {onApplyToForm && (
                   <div className="space-y-2 pt-2 border-t border-[#272b36]">
@@ -468,11 +707,18 @@ export function AcsiToolsModal({
                   <button
                     type="button"
                     onClick={() =>
-                      void copyWithFeedback(
-                        'extractor',
-                        extractorScript,
-                        'Script Estrattore F12 copiato! Incollalo nella Console su acsionline.org.'
-                      )
+                      void copyScriptWithFeedback({
+                        tab: 'extractor',
+                        key: 'extractor',
+                        label: 'Estrattore F12',
+                        text: extractorScript,
+                        okTitle: 'Script Estrattore F12 copiato negli appunti!',
+                        steps: [
+                          'Passa alla scheda di ACSI Online → Tesseramenti in Bozza.',
+                          'Premi Ctrl + Maiusc + I → Console.',
+                          'Se richiesto scrivi "consenti incolla" + Invio, poi Ctrl + V + Invio.',
+                        ],
+                      })
                     }
                     className="inline-flex items-center justify-center gap-2 min-h-[38px] px-4 py-2 bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold rounded-lg transition-colors cursor-pointer"
                   >
@@ -481,9 +727,27 @@ export function AcsiToolsModal({
                     ) : (
                       <ClipboardCopy className="w-4 h-4" />
                     )}
-                    Copia Script Estrattore F12
+                    {copiedKey === 'extractor' ? 'Script copiato!' : 'Copia Script Estrattore F12'}
                   </button>
                 </div>
+
+                <div className="flex items-center gap-3 text-xs">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      toggleManualScript('extractor', 'extractor', 'Estrattore F12', extractorScript)
+                    }
+                    className="inline-flex items-center gap-1.5 text-zinc-400 hover:text-amber-300 cursor-pointer"
+                  >
+                    <Code2 className="w-3.5 h-3.5" />
+                    {scriptPreview?.tab === 'extractor' && scriptPreview.key === 'extractor'
+                      ? 'Nascondi codice script'
+                      : 'Mostra codice script per copia manuale'}
+                  </button>
+                </div>
+
+                {renderInlineStatus('extractor')}
+                {renderManualScriptBox('extractor')}
 
                 <ol className="text-xs text-zinc-400 space-y-1 list-decimal list-inside">
                   <li>

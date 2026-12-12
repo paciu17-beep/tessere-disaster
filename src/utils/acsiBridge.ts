@@ -306,17 +306,20 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
   return `(() => {
   const data = ${JSON.stringify(payload)};
   const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const esc = (v) => (typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(v) : String(v).replace(/"/g, '\\\\"'));
   const labelFor = (el) => {
-    const id = el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null;
+    const id = el.id ? document.querySelector('label[for="' + esc(el.id) + '"]') : null;
     const parentLabel = el.closest('label');
-    const formGroup = el.closest('.form-group, .v-input, .el-form-item, div');
-    const groupLabel = formGroup ? formGroup.querySelector('label') : null;
+    const formGroup = el.closest('.form-group, .v-input, .v-text-field, .el-form-item, .col, td, div');
+    const groupLabel = formGroup ? formGroup.querySelector('label, .v-label, .control-label') : null;
     return norm([
       id?.textContent,
       parentLabel?.textContent,
       groupLabel?.textContent,
       el.getAttribute('placeholder'),
       el.getAttribute('aria-label'),
+      el.getAttribute('formcontrolname'),
+      el.getAttribute('data-vv-name'),
       el.getAttribute('name'),
       el.id,
     ].filter(Boolean).join(' '));
@@ -334,34 +337,42 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
   };
   const inputs = [...document.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select')];
   let filled = 0;
+  const matched = [];
   for (const el of inputs) {
     const hint = labelFor(el);
     if (!hint) continue;
-    if ((hint.includes('cognome') || hint.includes('surname')) && setVal(el, data.cognome)) filled++;
-    else if ((hint.includes('nome') || hint.includes('first name')) && !hint.includes('cognome') && setVal(el, data.nome)) filled++;
-    else if ((hint.includes('codice fiscale') || hint.includes('taxcode') || hint === 'cf') && setVal(el, data.cf)) filled++;
-    else if ((hint.includes('email') || hint.includes('mail')) && setVal(el, data.email)) filled++;
-    else if ((hint.includes('cellulare') || hint.includes('telefono') || hint.includes('mobile') || hint.includes('phone')) && setVal(el, data.telefono)) filled++;
-    else if ((hint.includes('data di nascita') || hint.includes('data nascita')) && setVal(el, data.dataNascita)) filled++;
+    if ((hint.includes('cognome') || hint.includes('surname')) && setVal(el, data.cognome)) { filled++; matched.push('cognome'); }
+    else if ((hint.includes('nome') || hint.includes('first name')) && !hint.includes('cognome') && setVal(el, data.nome)) { filled++; matched.push('nome'); }
+    else if ((hint.includes('codice fiscale') || hint.includes('taxcode') || hint === 'cf') && setVal(el, data.cf)) { filled++; matched.push('cf'); }
+    else if ((hint.includes('email') || hint.includes('mail')) && setVal(el, data.email)) { filled++; matched.push('email'); }
+    else if ((hint.includes('cellulare') || hint.includes('telefono') || hint.includes('mobile') || hint.includes('phone')) && setVal(el, data.telefono)) { filled++; matched.push('telefono'); }
+    else if ((hint.includes('data di nascita') || hint.includes('data nascita')) && setVal(el, data.dataNascita)) { filled++; matched.push('dataNascita'); }
   }
-  console.log('[DIS_ASTER] Campi compilati su ACSI:', filled);
+  console.log('[DIS_ASTER] Campi compilati su ACSI:', filled, matched);
+  if (filled === 0) {
+    console.warn('[DIS_ASTER] Nessun campo riconosciuto in questa pagina. Assicurati di essere nella schermata di inserimento/modifica tesserato.');
+  }
+  return { filled, matched };
 })();`;
 }
 
 export function buildReadAcsiConsoleScript(): string {
   return `(() => {
   const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const esc = (v) => (typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(v) : String(v).replace(/"/g, '\\\\"'));
   const labelFor = (el) => {
-    const id = el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null;
+    const id = el.id ? document.querySelector('label[for="' + esc(el.id) + '"]') : null;
     const parentLabel = el.closest('label');
-    const formGroup = el.closest('.form-group, .v-input, .el-form-item, div');
-    const groupLabel = formGroup ? formGroup.querySelector('label') : null;
+    const formGroup = el.closest('.form-group, .v-input, .v-text-field, .el-form-item, .col, td, div');
+    const groupLabel = formGroup ? formGroup.querySelector('label, .v-label, .control-label') : null;
     return norm([
       id?.textContent,
       parentLabel?.textContent,
       groupLabel?.textContent,
       el.getAttribute('placeholder'),
       el.getAttribute('aria-label'),
+      el.getAttribute('formcontrolname'),
+      el.getAttribute('data-vv-name'),
       el.getAttribute('name'),
       el.id,
     ].filter(Boolean).join(' '));
@@ -504,17 +515,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const fingerprint = (d) =>
     [d?.cognome || '', d?.nome || '', d?.cf || '', d?.email || '', d?.telefono || ''].join('|');
 
+  const esc = (v) => (typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(v) : String(v).replace(/"/g, '\\\\"'));
+
   const getHint = (el) => {
-    const idLabel = el.id ? document.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null;
+    const idLabel = el.id ? document.querySelector('label[for="' + esc(el.id) + '"]') : null;
     const parentLabel = el.closest('label');
-    const wrapper = el.closest('.form-group, .v-input, .el-form-item, .row, div');
-    const wrapperLabel = wrapper ? wrapper.querySelector('label') : null;
+    const wrapper = el.closest('.form-group, .v-input, .v-text-field, .el-form-item, .row, .col, td, div');
+    const wrapperLabel = wrapper ? wrapper.querySelector('label, .v-label, .control-label') : null;
     return norm([
       idLabel?.textContent,
       parentLabel?.textContent,
       wrapperLabel?.textContent,
       el.getAttribute('placeholder'),
       el.getAttribute('aria-label'),
+      el.getAttribute('formcontrolname'),
+      el.getAttribute('data-vv-name'),
       el.getAttribute('name'),
       el.id,
     ].filter(Boolean).join(' '));

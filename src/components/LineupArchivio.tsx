@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   collection,
@@ -55,9 +55,12 @@ import {
 import { generaRicevutaPDF, generaSocioPDF } from '../utils/pdfGenerator';
 import { parseExcelRows } from '../utils/validation';
 import { AcsiToolsModal } from './AcsiToolsModal';
-import { AdminQrPdfModal } from './AdminQrPdfModal';
 import { CfBarcode } from './CfBarcode';
 import { TesseraSocioCard } from './TesseraSocioCard';
+
+const AdminQrPdfModal = lazy(() =>
+  import('./AdminQrPdfModal').then((m) => ({ default: m.AdminQrPdfModal }))
+);
 
 interface LineupArchivioProps {
   user: User;
@@ -2514,23 +2517,34 @@ export function LineupArchivio({
 
       {/* Admin PDF QR Selector Modal */}
       {isAdmin && adminQrSocio && (
-        <AdminQrPdfModal
-          socio={adminQrSocio}
-          suggestedProgressivo={nextProgressivoSuggestion}
-          cachedPdfFile={cachedPdfFile}
-          onCachePdfFile={setCachedPdfFile}
-          onClose={() => setAdminQrSocio(null)}
-          onUpdated={(updatedFields) => {
-            setCfLookupResults((prev) =>
-              prev.map((item) =>
-                item.id === adminQrSocio.id
-                  ? { ...item, ...updatedFields }
-                  : item
-              )
-            );
-          }}
-          onNotify={onNotify}
-        />
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+              <div className="bg-[#171a21] border border-[#272b36] rounded-xl px-5 py-4 flex items-center gap-3 text-sm text-zinc-200">
+                <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+                <span>Caricamento lettore PDF...</span>
+              </div>
+            </div>
+          }
+        >
+          <AdminQrPdfModal
+            socio={adminQrSocio}
+            suggestedProgressivo={nextProgressivoSuggestion}
+            cachedPdfFile={cachedPdfFile}
+            onCachePdfFile={setCachedPdfFile}
+            onClose={() => setAdminQrSocio(null)}
+            onUpdated={(updatedFields) => {
+              setCfLookupResults((prev) =>
+                prev.map((item) =>
+                  item.id === adminQrSocio.id
+                    ? { ...item, ...updatedFields }
+                    : item
+                )
+              );
+            }}
+            onNotify={onNotify}
+          />
+        </Suspense>
       )}
 
       {/* Admin Receipt (Ricevuta) Modal */}

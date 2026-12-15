@@ -133,7 +133,7 @@ export default function App() {
         }
       },
       (err) => {
-        handleFirestoreError(err, OperationType.GET, 'settings/association');
+        console.warn('Impossibile leggere settings/association:', err);
       }
     );
     return () => unsub();

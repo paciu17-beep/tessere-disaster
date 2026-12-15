@@ -184,7 +184,13 @@ export function validateSocioForm(
 }
 
 function normalizeHeaderKey(key: string): string {
-  return key.trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+  return key
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ');
 }
 
 function findRawColumnValue(
@@ -266,19 +272,21 @@ function parseExcelDateCell(raw: unknown): string {
     }
   }
 
-  // DD/MM/YYYY or D/M/YYYY (with optional time, e.g. "04/02/2026 21:48:04")
-  const itMatch = text.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:\s+.*)?$/);
+  // DD/MM/YYYY or D/M/YYYY or DD.MM.YYYY (with optional time, e.g. "04/02/2026 21:48:04")
+  const itMatch = text.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})(?:\s+.*)?$/);
   if (itMatch) {
-    return formatDateUtcParts(Number(itMatch[3]), Number(itMatch[2]), Number(itMatch[1]));
+    const rawYear = Number(itMatch[3]);
+    const fullYear = itMatch[3].length === 2 ? 2000 + rawYear : rawYear;
+    return formatDateUtcParts(fullYear, Number(itMatch[2]), Number(itMatch[1]));
   }
 
   // YYYY-MM-DD (with optional ISO time)
-  const isoMatch = text.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?:[T\s].*)?$/);
+  const isoMatch = text.match(/^(\d{4})[./-](\d{1,2})[./-](\d{1,2})(?:[T\s].*)?$/);
   if (isoMatch) {
     return formatDateUtcParts(Number(isoMatch[1]), Number(isoMatch[2]), Number(isoMatch[3]));
   }
 
-  return text.slice(0, MAX_DATE_STR_LENGTH);
+  return '';
 }
 
 function cleanAcsiAnnotation(raw: string): string {
@@ -361,7 +369,11 @@ export function parseExcelRows(rawData: Record<string, unknown>[]): ImportedRowP
       normalizedKeys.includes('taxcode') ||
       (normalizedKeys.includes('surname') && normalizedKeys.includes('name')) ||
       normalizedKeys.includes('idinsurance') ||
-      normalizedKeys.includes('created at');
+      normalizedKeys.includes('created at') ||
+      normalizedKeys.includes('inseriti il') ||
+      normalizedKeys.includes('inserito il') ||
+      normalizedKeys.includes('valida dal') ||
+      normalizedKeys.includes('valido dal');
 
     const rawCognome = findColumnValue(row, [
       'cognome',
@@ -432,21 +444,48 @@ export function parseExcelRows(rawData: Record<string, unknown>[]): ImportedRowP
         ? parsedProg
         : undefined;
 
-    const rawCreatedAt = findRawColumnValue(row, ['created at', 'created_at']);
+    const rawValidFrom = findRawColumnValue(row, [
+      'valida dal',
+      'valido dal',
+      'validita dal',
+      'data validita',
+      'data inizio',
+      'valid from',
+      'validfrom',
+      'validity start',
+      'start date',
+      'data emissione',
+      'emissione',
+    ]);
+    const rawCreatedAt = findRawColumnValue(row, [
+      'inseriti il',
+      'inserito il',
+      'data inserimento',
+      'inserimento',
+      'created at',
+      'created_at',
+      'inserted at',
+      'inserted_at',
+    ]);
     const rawRegDate = findRawColumnValue(row, [
       'data registrazione',
       'data_registrazione',
       'registrazione',
       'data tesseramento',
     ]);
-    const dataRegistrazione = parseExcelDateCell(rawRegDate ?? rawCreatedAt);
+    const validFromDate = parseExcelDateCell(rawValidFrom);
+    const createdAtDate = parseExcelDateCell(rawCreatedAt);
+    const regDate = parseExcelDateCell(rawRegDate);
+    // Use "Valida dal" as primary validity/registration date (drives 365-day expiry),
+    // falling back to "Data registrazione" or "Inseriti il" when "Valida dal" is empty.
+    const dataRegistrazione = validFromDate || regDate || createdAtDate;
 
     const rawAmmDate = findRawColumnValue(row, [
       'data ammissione',
       'ammissione',
     ]);
     const dataAmmissione =
-      parseExcelDateCell(rawAmmDate ?? rawCreatedAt) || dataRegistrazione;
+      parseExcelDateCell(rawAmmDate) || createdAtDate || dataRegistrazione;
 
     const estremiDelibera = findColumnValue(row, [
       'estremi delibera',

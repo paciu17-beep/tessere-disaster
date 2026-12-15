@@ -883,7 +883,10 @@ export function LineupArchivio({
       const buffer = await file.arrayBuffer();
       const isCsv = lowerName.endsWith('.csv');
       const workbook = isCsv
-        ? XLSX.read(new TextDecoder('utf-8').decode(buffer), { type: 'string' })
+        ? XLSX.read(new TextDecoder('utf-8').decode(buffer), {
+            type: 'string',
+            raw: true,
+          })
         : XLSX.read(new Uint8Array(buffer), { type: 'array' });
       const firstSheet = workbook.SheetNames[0];
       if (!firstSheet) {
@@ -949,14 +952,22 @@ export function LineupArchivio({
           if (!existing.quotaPagata && row.quotaPagata) {
             updateFields.quotaPagata = true;
           }
-          if (!existing.dataAmmissione && row.dataAmmissione) {
-            updateFields.dataAmmissione = row.dataAmmissione.slice(0, 20);
+          if (row.dataAmmissione) {
+            if (
+              !existing.dataAmmissione ||
+              (row.sourceFormat === 'acsi' &&
+                existing.dataAmmissione === existing.data_registrazione &&
+                row.dataAmmissione !== existing.dataAmmissione)
+            ) {
+              updateFields.dataAmmissione = row.dataAmmissione.slice(0, 20);
+            }
           }
           if (
             row.dataRegistrazione &&
             row.dataRegistrazione.length >= 8 &&
-            row.sourceFormat === 'acsi' &&
-            !existing.data_registrazione
+            (!existing.data_registrazione ||
+              (row.sourceFormat === 'acsi' &&
+                row.dataRegistrazione !== existing.data_registrazione))
           ) {
             updateFields.data_registrazione = row.dataRegistrazione;
           }
@@ -1073,14 +1084,20 @@ export function LineupArchivio({
                 disabled={isAssigningProgressivi}
                 onClick={() => void handleAssignProgressivi()}
                 title="Assegna in ordine cronologico il numero progressivo ai soci che non ne hanno ancora uno"
-                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-[#171a21] hover:bg-zinc-800 disabled:opacity-50 border border-[#272b36] text-zinc-100 text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 border text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  isAssigningProgressivi
+                    ? 'bg-amber-500/20 border-amber-400 text-amber-200 ring-1 ring-amber-400/40'
+                    : 'bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/45 text-amber-300'
+                }`}
               >
                 {isAssigningProgressivi ? (
-                  <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+                  <Loader2 className="w-4 h-4 animate-spin text-amber-300" />
                 ) : (
                   <Hash className="w-4 h-4 text-amber-400" />
                 )}
-                Numera progressivi ({unnumberedCount})
+                {isAssigningProgressivi
+                  ? 'Numerazione in corso...'
+                  : `Numera progressivi (${unnumberedCount})`}
               </button>
             )}
 
@@ -1088,12 +1105,16 @@ export function LineupArchivio({
               type="button"
               onClick={() => setShowLibroSociRules((v) => !v)}
               aria-expanded={showLibroSociRules}
-              className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-[#171a21] hover:bg-zinc-800 border border-[#272b36] text-zinc-100 text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 border text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                showLibroSociRules
+                  ? 'bg-amber-500/15 border-amber-400/70 text-amber-300 font-semibold ring-1 ring-amber-400/30'
+                  : 'bg-[#171a21] hover:bg-zinc-800 border-[#272b36] text-zinc-100'
+              }`}
             >
               <BookOpen className="w-4 h-4 text-amber-400" />
               Regole &amp; GDPR
               {showLibroSociRules ? (
-                <ChevronUp className="w-3.5 h-3.5 text-zinc-400" />
+                <ChevronUp className="w-3.5 h-3.5 text-amber-300" />
               ) : (
                 <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
               )}
@@ -1103,7 +1124,11 @@ export function LineupArchivio({
               type="button"
               onClick={() => void handleExportClick()}
               disabled={totalCount === 0 || isExporting}
-              className="inline-flex items-center justify-center gap-2 min-h-[40px] px-3.5 sm:px-4 py-2 bg-[#171a21] hover:bg-zinc-800 disabled:opacity-50 border border-[#272b36] text-zinc-100 text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className={`inline-flex items-center justify-center gap-2 min-h-[40px] px-3.5 sm:px-4 py-2 disabled:opacity-50 border text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                isExporting
+                  ? 'bg-amber-500/15 border-amber-400/70 text-amber-300'
+                  : 'bg-[#171a21] hover:bg-zinc-800 border-[#272b36] text-zinc-100'
+              }`}
             >
               {isExporting ? (
                 <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
@@ -1120,7 +1145,11 @@ export function LineupArchivio({
                 setAcsiToolsTab('extractor');
                 setAcsiToolsOpen(true);
               }}
-              className="inline-flex items-center justify-center gap-2 min-h-[40px] px-3.5 sm:px-4 py-2 bg-[#171a21] hover:bg-zinc-800 border border-[#272b36] text-zinc-100 text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className={`inline-flex items-center justify-center gap-2 min-h-[40px] px-3.5 sm:px-4 py-2 border text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                acsiToolsOpen
+                  ? 'bg-amber-500/15 border-amber-400/70 text-amber-300 font-semibold ring-1 ring-amber-400/30'
+                  : 'bg-[#171a21] hover:bg-zinc-800 border-[#272b36] text-zinc-100'
+              }`}
             >
               <Terminal className="w-4 h-4 text-amber-400" />
               Strumenti ACSI
@@ -1150,18 +1179,23 @@ export function LineupArchivio({
       {isAdmin && showLibroSociRules && (
         <section
           aria-labelledby="libro-soci-rules-title"
-          className="bg-[#171a21] border border-[#272b36] rounded-xl p-5 space-y-4"
+          className="bg-[#171a21] border border-amber-500/50 ring-1 ring-amber-500/20 rounded-xl p-5 space-y-4"
         >
           <div className="flex items-start justify-between gap-4">
             <div className="flex items-start gap-3">
               <ShieldCheck className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
               <div>
-                <h2
-                  id="libro-soci-rules-title"
-                  className="text-base font-semibold text-zinc-100"
-                >
-                  Regole di tenuta Libro Soci APS (RUNTS) &amp; Privacy GDPR
-                </h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2
+                    id="libro-soci-rules-title"
+                    className="text-base font-semibold text-zinc-100"
+                  >
+                    Regole di tenuta Libro Soci APS (RUNTS) &amp; Privacy GDPR
+                  </h2>
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-amber-300">
+                    Sezione aperta
+                  </span>
+                </div>
                 <p className="text-xs text-zinc-400 mt-0.5">
                   Riferimento: D.Lgs. 117/2017 (Codice del Terzo Settore, art. 15) e Regolamento UE 2016/679 (GDPR)
                 </p>
@@ -1456,10 +1490,10 @@ export function LineupArchivio({
                   role="tab"
                   aria-selected={statusFilter === 'all'}
                   onClick={() => setStatusFilter('all')}
-                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                  className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                     statusFilter === 'all'
-                      ? 'bg-[#202430] text-zinc-100'
-                      : 'text-zinc-400 hover:text-zinc-200'
+                      ? 'bg-amber-500 text-zinc-950 font-semibold shadow-sm'
+                      : 'text-zinc-400 hover:text-zinc-200 font-medium'
                   }`}
                 >
                   Tutte ({soci.length})
@@ -1469,10 +1503,10 @@ export function LineupArchivio({
                   role="tab"
                   aria-selected={statusFilter === 'libro'}
                   onClick={() => setStatusFilter('libro')}
-                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                  className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                     statusFilter === 'libro'
-                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                      : 'text-zinc-400 hover:text-zinc-200'
+                      ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/60 font-semibold'
+                      : 'text-zinc-400 hover:text-zinc-200 font-medium'
                   }`}
                 >
                   Libro Soci ({libroSociCount})
@@ -1482,10 +1516,10 @@ export function LineupArchivio({
                   role="tab"
                   aria-selected={statusFilter === 'active'}
                   onClick={() => setStatusFilter('active')}
-                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                  className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                     statusFilter === 'active'
-                      ? 'bg-[#202430] text-zinc-100'
-                      : 'text-zinc-400 hover:text-zinc-200'
+                      ? 'bg-amber-500 text-zinc-950 font-semibold shadow-sm'
+                      : 'text-zinc-400 hover:text-zinc-200 font-medium'
                   }`}
                 >
                   Attivi ({activeCount})
@@ -1495,10 +1529,10 @@ export function LineupArchivio({
                   role="tab"
                   aria-selected={statusFilter === 'todo'}
                   onClick={() => setStatusFilter('todo')}
-                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                  className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                     statusFilter === 'todo'
-                      ? 'bg-[#202430] text-zinc-100'
-                      : 'text-zinc-400 hover:text-zinc-200'
+                      ? 'bg-amber-500 text-zinc-950 font-semibold shadow-sm'
+                      : 'text-zinc-400 hover:text-zinc-200 font-medium'
                   }`}
                 >
                   Da fare ({todoTesseraCount})
@@ -1508,10 +1542,10 @@ export function LineupArchivio({
                   role="tab"
                   aria-selected={statusFilter === 'expiring'}
                   onClick={() => setStatusFilter('expiring')}
-                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                  className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                     statusFilter === 'expiring'
-                      ? 'bg-amber-500 text-zinc-950 font-semibold'
-                      : 'text-zinc-400 hover:text-zinc-200'
+                      ? 'bg-amber-500 text-zinc-950 font-semibold shadow-sm'
+                      : 'text-zinc-400 hover:text-zinc-200 font-medium'
                   }`}
                 >
                   In scadenza ({expiringSectionItems.length})
@@ -1521,10 +1555,10 @@ export function LineupArchivio({
                   role="tab"
                   aria-selected={statusFilter === 'ceased'}
                   onClick={() => setStatusFilter('ceased')}
-                  className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                  className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                     statusFilter === 'ceased'
-                      ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-                      : 'text-zinc-400 hover:text-zinc-200'
+                      ? 'bg-rose-500/25 text-rose-200 border border-rose-400/60 font-semibold'
+                      : 'text-zinc-400 hover:text-zinc-200 font-medium'
                   }`}
                 >
                   Cessati ({ceasedCount})
@@ -1664,49 +1698,39 @@ export function LineupArchivio({
                   key={s.id}
                   className={`p-4 space-y-3 ${cessato ? 'bg-zinc-900/45' : ''}`}
                 >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      {isAdmin && (
-                        <input
-                          type="checkbox"
-                          aria-label={`Seleziona ${s.cognome} ${s.nome}`}
-                          checked={selectedIds.includes(s.id)}
-                          onChange={() => toggleSelectOne(s.id)}
-                          className="mt-1 accent-amber-500 w-4 h-4 shrink-0 cursor-pointer"
-                        />
-                      )}
-                      <div className="min-w-0">
-                        <div className="font-medium text-sm text-zinc-100 break-words flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                          {isAdmin && isInLibroSoci(s) ? (
-                            <span className="font-mono text-xs text-amber-400 tabular-nums">
-                              #{s.numeroProgressivo}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                        {isAdmin && (
+                          <input
+                            type="checkbox"
+                            aria-label={`Seleziona ${s.cognome} ${s.nome}`}
+                            checked={selectedIds.includes(s.id)}
+                            onChange={() => toggleSelectOne(s.id)}
+                            className="accent-amber-500 w-4 h-4 shrink-0 cursor-pointer"
+                          />
+                        )}
+                        {isAdmin && isInLibroSoci(s) ? (
+                          <span className="font-mono text-xs font-semibold text-amber-400 tabular-nums">
+                            #{s.numeroProgressivo}
+                          </span>
+                        ) : (
+                          isAdmin &&
+                          !cessato && (
+                            <span className="text-[11px] font-medium px-2 py-0.5 bg-zinc-800/80 border border-[#2d3240] text-zinc-300 rounded">
+                              Da iscrivere
                             </span>
-                          ) : (
-                            isAdmin &&
-                            !cessato && (
-                              <span className="text-[10px] font-medium px-1.5 py-0.5 bg-zinc-800/80 border border-[#2d3240] text-zinc-400 rounded">
-                                Da iscrivere
-                              </span>
-                            )
-                          )}
-                          <span>{s.cognome}</span>
-                          <span className="font-normal text-zinc-300">{s.nome}</span>
-                          {isAdmin && s.categoriaSocio && (
-                            <span className="text-[11px] font-medium px-1.5 py-0.5 bg-[#0e1015] border border-[#2d3240] text-zinc-300 rounded">
-                              {s.categoriaSocio}
-                            </span>
-                          )}
-                        </div>
-                        <div className="mt-0.5 font-mono text-xs text-zinc-300 tabular-nums break-all">
-                          {s.cf}
-                          {isAdmin && s.numeroTessera ? ` · Tessera ${s.numeroTessera}` : ''}
-                        </div>
+                          )
+                        )}
+                        {isAdmin && s.categoriaSocio && (
+                          <span className="text-[11px] font-medium px-2 py-0.5 bg-[#0e1015] border border-[#2d3240] text-zinc-300 rounded">
+                            {s.categoriaSocio}
+                          </span>
+                        )}
                       </div>
-                    </div>
 
-                    {isAdmin && (
-                      <div className="text-right text-xs tabular-nums shrink-0 space-y-1">
-                        <div>
+                      {isAdmin && (
+                        <div className="text-right text-xs tabular-nums shrink-0">
                           {s.quotaPagata ? (
                             <span className="text-emerald-400 font-medium">
                               Pagata ·{' '}
@@ -1724,11 +1748,27 @@ export function LineupArchivio({
                             </span>
                           )}
                         </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-base leading-snug text-zinc-100 break-words">
+                          <span>{s.cognome}</span>{' '}
+                          <span className="font-normal text-zinc-300">{s.nome}</span>
+                        </div>
+                        <div className="mt-0.5 font-mono text-xs text-zinc-300 tabular-nums break-all">
+                          {s.cf}
+                          {isAdmin && s.numeroTessera ? ` · Tessera ${s.numeroTessera}` : ''}
+                        </div>
+                      </div>
+
+                      {isAdmin && (
                         <button
                           type="button"
                           disabled={togglingTesseraId === s.id}
                           onClick={() => void handleToggleTesseraFatta(s)}
-                          className={`inline-flex items-center justify-end gap-1.5 min-h-[28px] font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                          className={`inline-flex items-center justify-end gap-1.5 min-h-[28px] text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 shrink-0 ${
                             s.tesseraFatta
                               ? 'text-emerald-400 hover:text-emerald-300'
                               : 'text-zinc-400 hover:text-zinc-200'
@@ -1745,37 +1785,34 @@ export function LineupArchivio({
                             {s.tesseraFatta ? 'Tessera fatta' : 'Tessera da fare'}
                           </span>
                         </button>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-zinc-400">
-                    <span className="font-mono text-zinc-300 tabular-nums">
-                      {s.telefono || '—'}
-                    </span>
-                    <span className="text-zinc-600" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="font-mono tabular-nums">
-                      {s.data_registrazione}
-                    </span>
-                    {!cessato && (
-                      <>
-                        <span className="text-zinc-600" aria-hidden="true">
-                          ·
-                        </span>
-                        <span className="font-mono tabular-nums text-zinc-300">
-                          Scade {expiry.expiryFormatted}
-                        </span>
-                      </>
-                    )}
+                  <div className="space-y-1 text-xs text-zinc-400">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="font-mono text-zinc-300 tabular-nums">
+                        {s.telefono || '—'}
+                      </span>
+                      <span className="text-zinc-600" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="font-mono tabular-nums">
+                        {s.data_registrazione}
+                      </span>
+                      {!cessato && (
+                        <>
+                          <span className="text-zinc-600" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="font-mono tabular-nums text-zinc-300">
+                            Scade {expiry.expiryFormatted}
+                          </span>
+                        </>
+                      )}
+                    </div>
                     {s.email && (
-                      <>
-                        <span className="text-zinc-600" aria-hidden="true">
-                          ·
-                        </span>
-                        <span className="break-all">{s.email}</span>
-                      </>
+                      <div className="text-zinc-400 break-all">{s.email}</div>
                     )}
                   </div>
 
@@ -1905,7 +1942,7 @@ export function LineupArchivio({
                         <button
                           type="button"
                           onClick={() => openCessazioneModal(s)}
-                          className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 border text-xs font-medium rounded-md transition-colors cursor-pointer ${
+                          className={`col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 border text-xs font-medium rounded-md transition-colors cursor-pointer ${
                             cessato
                               ? 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-300'
                               : 'bg-zinc-800 hover:bg-zinc-700 border-[#2d3240] text-zinc-200'
@@ -2406,7 +2443,10 @@ export function LineupArchivio({
                     <div className="text-xs text-zinc-400 font-mono tabular-nums mt-0.5">
                       CF: {row.cf || '—'} · Tel: {row.telefono || '—'}
                       {row.numeroTessera ? ` · Tessera: ${row.numeroTessera}` : ''}
-                      {row.dataRegistrazione ? ` · Data: ${row.dataRegistrazione}` : ''}
+                      {row.dataRegistrazione ? ` · Valida dal: ${row.dataRegistrazione}` : ''}
+                      {row.dataAmmissione && row.dataAmmissione !== row.dataRegistrazione
+                        ? ` · Inserito: ${row.dataAmmissione}`
+                        : ''}
                       {row.email ? ` · ${row.email}` : ''}
                     </div>
                   </div>
@@ -2432,7 +2472,7 @@ export function LineupArchivio({
                   className="w-4 h-4 accent-amber-500 rounded"
                 />
                 <span>
-                  Aggiorna i soci già presenti con stesso CF (completa email/cellulare senza duplicati)
+                  Aggiorna i soci già presenti con stesso CF (completa email, cellulare, tessera e date ACSI senza duplicati)
                 </span>
               </label>
 

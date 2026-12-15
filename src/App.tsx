@@ -442,15 +442,16 @@ export default function App() {
           {/* Zone 2: Concise single-line navigation links */}
           <nav
             aria-label="Navigazione principale"
-            className="flex items-center gap-3 sm:gap-6 text-xs sm:text-sm font-medium min-w-0"
+            className="flex items-center gap-1.5 sm:gap-3 text-xs sm:text-sm font-medium min-w-0"
           >
             <button
               type="button"
+              aria-current={activeTab === 'form' ? 'page' : undefined}
               onClick={() => setActiveTab('form')}
-              className={`py-1.5 border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`px-2.5 sm:px-3 py-1.5 rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === 'form'
-                  ? 'border-amber-400 text-zinc-100'
-                  : 'border-transparent text-zinc-400 hover:text-zinc-200'
+                  ? 'bg-amber-500/15 border-amber-400/60 text-amber-300 font-semibold'
+                  : 'border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
               }`}
             >
               Modulo
@@ -458,11 +459,12 @@ export default function App() {
             {user && (
               <button
                 type="button"
+                aria-current={activeTab === 'archivio' ? 'page' : undefined}
                 onClick={() => setActiveTab('archivio')}
-                className={`py-1.5 border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`px-2.5 sm:px-3 py-1.5 rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   activeTab === 'archivio'
-                    ? 'border-amber-400 text-zinc-100'
-                    : 'border-transparent text-zinc-400 hover:text-zinc-200'
+                    ? 'bg-amber-500/15 border-amber-400/60 text-amber-300 font-semibold'
+                    : 'border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
                 }`}
               >
                 {admin ? 'Lineup' : 'Tessere'}
@@ -471,11 +473,12 @@ export default function App() {
             {user && admin && (
               <button
                 type="button"
+                aria-current={activeTab === 'libroSoci' ? 'page' : undefined}
                 onClick={() => setActiveTab('libroSoci')}
-                className={`py-1.5 border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`px-2.5 sm:px-3 py-1.5 rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   activeTab === 'libroSoci'
-                    ? 'border-amber-400 text-zinc-100'
-                    : 'border-transparent text-zinc-400 hover:text-zinc-200'
+                    ? 'bg-amber-500/15 border-amber-400/60 text-amber-300 font-semibold'
+                    : 'border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
                 }`}
               >
                 Libro Soci

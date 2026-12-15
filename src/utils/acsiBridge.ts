@@ -80,7 +80,27 @@ function flattenAcsiRecord(record: Record<string, unknown>): Record<string, unkn
   ]);
   const id = pickFirst(['id', 'idenrolleduser', 'id_enrolled_user']);
   const cardnumber = pickFirst(['cardnumber', 'card_number', 'tessera', 'numero_tessera']);
-  const createdAt = pickFirst(['created_at', 'createdAt', 'data_registrazione', 'date']);
+  const validFrom = pickFirst([
+    'valid_from',
+    'validfrom',
+    'valida_dal',
+    'valido_dal',
+    'valida dal',
+    'valido dal',
+    'validity_start',
+    'start_date',
+  ]);
+  const createdAt = pickFirst([
+    'created_at',
+    'createdAt',
+    'inseriti_il',
+    'inserito_il',
+    'inseriti il',
+    'inserito il',
+    'inserted_at',
+    'data_registrazione',
+    'date',
+  ]);
 
   if (surname !== undefined) out.surname = surname;
   if (name !== undefined) out.name = name;
@@ -89,6 +109,7 @@ function flattenAcsiRecord(record: Record<string, unknown>): Record<string, unkn
   if (phone !== undefined) out.telefono = phone;
   if (id !== undefined) out.id = id;
   if (cardnumber !== undefined) out.cardnumber = cardnumber;
+  if (validFrom !== undefined) out.valid_from = validFrom;
   if (createdAt !== undefined) out.created_at = createdAt;
 
   return out;

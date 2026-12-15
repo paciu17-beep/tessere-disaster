@@ -1079,7 +1079,7 @@ export function SocioForm({
                   htmlFor="data_registrazione"
                   className="block text-xs font-medium text-zinc-300 mb-1.5"
                 >
-                  Data registrazione / rinnovo (GG/MM/AAAA)
+                  Valida dal / Data registrazione (GG/MM/AAAA)
                 </label>
                 <input
                   id="data_registrazione"

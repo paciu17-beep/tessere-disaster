@@ -236,12 +236,16 @@ export function LibroSociView({
             type="button"
             onClick={() => setShowRules((v) => !v)}
             aria-expanded={showRules}
-            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-[#171a21] hover:bg-zinc-800 border border-[#272b36] text-zinc-100 text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 border text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+              showRules
+                ? 'bg-amber-500/15 border-amber-400/70 text-amber-300 font-semibold ring-1 ring-amber-400/30'
+                : 'bg-[#171a21] hover:bg-zinc-800 border-[#272b36] text-zinc-100'
+            }`}
           >
             <BookOpen className="w-4 h-4 text-amber-400" />
             Regole &amp; GDPR
             {showRules ? (
-              <ChevronUp className="w-3.5 h-3.5 text-zinc-400" />
+              <ChevronUp className="w-3.5 h-3.5 text-amber-300" />
             ) : (
               <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
             )}
@@ -281,18 +285,23 @@ export function LibroSociView({
       {showRules && (
         <section
           aria-labelledby="registro-rules-title"
-          className="bg-[#171a21] border border-[#272b36] rounded-xl p-5 space-y-3"
+          className="bg-[#171a21] border border-amber-500/50 ring-1 ring-amber-500/20 rounded-xl p-5 space-y-3"
         >
           <div className="flex items-start justify-between gap-4">
             <div className="flex items-start gap-2.5">
               <ShieldCheck className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
               <div>
-                <h2
-                  id="registro-rules-title"
-                  className="text-sm sm:text-base font-semibold text-zinc-100"
-                >
-                  Tenuta del Libro Soci APS (RUNTS) &amp; Privacy GDPR
-                </h2>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2
+                    id="registro-rules-title"
+                    className="text-sm sm:text-base font-semibold text-zinc-100"
+                  >
+                    Tenuta del Libro Soci APS (RUNTS) &amp; Privacy GDPR
+                  </h2>
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-amber-300">
+                    Sezione aperta
+                  </span>
+                </div>
                 <p className="text-xs text-zinc-400 mt-0.5">
                   I numeri progressivi restano permanenti in ordine cronologico. I soci cessati restano conservati nello storico senza cancellazioni né rinumerazioni. L&apos;accesso completo è riservato agli amministratori autorizzati (Reg. UE 2016/679).
                 </p>

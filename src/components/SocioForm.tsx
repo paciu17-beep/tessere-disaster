@@ -689,7 +689,7 @@ export function SocioForm({
   return (
     <div className="grid grid-cols-1 lg:grid-cols-[380px_1fr] xl:grid-cols-[410px_1fr] gap-6 xl:gap-8 items-start">
       {/* Left column: Association summary, legal disclosures & PC-only admin quick search */}
-      <div className="space-y-6">
+      <div className="space-y-6 lg:self-stretch">
         <aside className="bg-[#171a21] border border-[#272b36] rounded-xl p-5 sm:p-6 divide-y divide-[#272b36]">
         <div className="pb-5 space-y-4">
           <div className="space-y-1">
@@ -887,7 +887,7 @@ export function SocioForm({
         {isAdmin && onOpenSocioCard && (
           <section
             aria-label="Ricerca rapida soci"
-            className="hidden lg:block bg-[#171a21] border border-[#272b36] rounded-xl p-5 space-y-3.5"
+            className="hidden lg:block lg:sticky lg:top-6 bg-[#171a21] border border-[#272b36] rounded-xl p-5 space-y-3.5"
           >
             <div className="space-y-0.5">
               <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">

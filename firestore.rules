@@ -71,6 +71,7 @@ service cloud.firestore {
         data.submittedByUid is string && data.submittedByUid.size() >= 1 && data.submittedByUid.size() <= 128 &&
         (!('quotaPagata' in data) || data.quotaPagata is bool) &&
         (!('tesseraFatta' in data) || data.tesseraFatta is bool) &&
+        (!('tesseraAltraAssociazione' in data) || data.tesseraAltraAssociazione is bool) &&
         (!('importoPagato' in data) || ((data.importoPagato is int || data.importoPagato is float) && data.importoPagato >= 0 && data.importoPagato <= 10000)) &&
         (!('dataPagamento' in data) || (data.dataPagamento is string && data.dataPagamento.size() <= 20)) &&
         (!('numeroRicevuta' in data) || (data.numeroRicevuta is string && data.numeroRicevuta.size() <= 40)) &&
@@ -152,6 +153,7 @@ service cloud.firestore {
             'causaCessazione',
             'quotaPagata',
             'tesseraFatta',
+            'tesseraAltraAssociazione',
             'importoPagato',
             'dataPagamento',
             'numeroRicevuta',
@@ -244,6 +246,7 @@ service cloud.firestore {
           'data_registrazione',
           'quotaPagata',
           'tesseraFatta',
+          'tesseraAltraAssociazione',
           'importoPagato',
           'dataPagamento',
           'numeroRicevuta',

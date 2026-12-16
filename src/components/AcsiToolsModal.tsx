@@ -242,14 +242,30 @@ export function AcsiToolsModal({
     if (!onApplyToForm) return;
     try {
       const parsed = JSON.parse(pastedFormJson.trim()) as Record<string, unknown>;
+      const rawC24 = String(parsed.consenso24 || '').trim();
+      const rawC25 = String(parsed.consenso25 || '').trim();
+      const rawImg = String(parsed.autorizzazioneImmagine || '').trim();
       const data: AcsiSyncMemberData = {
         cognome: String(parsed.cognome || parsed.surname || '').trim().toUpperCase(),
         nome: String(parsed.nome || parsed.name || '').trim().toUpperCase(),
         cf: String(parsed.cf || parsed.taxcode || '').trim().toUpperCase(),
         email: String(parsed.email || '').trim().toLowerCase(),
         telefono: String(parsed.telefono || parsed.phone || parsed.cellulare || '').trim(),
+        consenso24:
+          rawC24 === 'Presto il consenso' || rawC24 === 'Non presto' ? rawC24 : '',
+        consenso25:
+          rawC25 === 'Presto il consenso' || rawC25 === 'Non presto' ? rawC25 : '',
+        autorizzazioneImmagine:
+          rawImg === 'Autorizzo' || rawImg === 'Non autorizzo' ? rawImg : '',
       };
-      if (!data.cognome && !data.nome && !data.cf) {
+      if (
+        !data.cognome &&
+        !data.nome &&
+        !data.cf &&
+        !data.consenso24 &&
+        !data.consenso25 &&
+        !data.autorizzazioneImmagine
+      ) {
         setFormSyncError('Nessun dato valido trovato nel JSON incollato.');
         return;
       }
@@ -306,7 +322,10 @@ export function AcsiToolsModal({
       memberPayload.nome ||
       memberPayload.cf ||
       memberPayload.email ||
-      memberPayload.telefono
+      memberPayload.telefono ||
+      memberPayload.consenso24 ||
+      memberPayload.consenso25 ||
+      memberPayload.autorizzazioneImmagine
   );
 
   const renderInlineStatus = (tab: AcsiModalTab) => {
@@ -457,7 +476,7 @@ export function AcsiToolsModal({
                       Estensione Chrome Bidirezionale (Desktop / ChromeOS Flex)
                     </h3>
                     <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
-                      Quando tieni aperti ACSI Online e questo modulo in due schede di Chrome, i campi (Cognome, Nome, Codice Fiscale, Email, Cellulare) si compilano automaticamente a vicenda mentre scrivi.
+                      Quando tieni aperti ACSI Online e questo modulo in due schede di Chrome, i campi (Cognome, Nome, Codice Fiscale, Email, Cellulare) e le scelte privacy/immagine (punto 2.4, 2.5 e immagine) si compilano automaticamente a vicenda mentre scrivi o spunti.
                     </p>
                   </div>
                   <button

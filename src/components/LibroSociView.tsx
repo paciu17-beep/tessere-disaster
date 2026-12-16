@@ -1,5 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   BookOpen,
   ChevronDown,
   ChevronLeft,
@@ -20,6 +23,11 @@ import { getSocioBirthInfo } from '../utils/codiceFiscaleCodec';
 import { esportaSociExcel } from '../utils/excelExport';
 import { getMembershipExpiryInfo } from '../utils/membershipExpiry';
 import { generaLibroSociPDF } from '../utils/pdfGenerator';
+import {
+  LIBRO_SORT_OPTIONS,
+  sortSociList,
+  type SocioSortMode,
+} from '../utils/socioSorting';
 
 interface LibroSociViewProps {
   soci: Socio[];
@@ -93,6 +101,7 @@ export function LibroSociView({
   const [categoryFilter, setCategoryFilter] = useState<'all' | CategoriaSocio>(
     'all'
   );
+  const [sortMode, setSortMode] = useState<SocioSortMode>('default');
   const [showRules, setShowRules] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
@@ -125,7 +134,10 @@ export function LibroSociView({
           String(s.numeroProgressivo).includes(q))
       );
     });
-    return sortChronoProgressivo(scoped);
+    const baseSorted = sortChronoProgressivo(scoped);
+    return sortMode === 'default'
+      ? baseSorted
+      : sortSociList(baseSorted, sortMode);
   };
 
   const enrolledCount = useMemo(
@@ -151,7 +163,7 @@ export function LibroSociView({
 
   const filteredSoci = useMemo(
     () => filterList(soci),
-    [soci, scope, categoryFilter, searchQuery]
+    [soci, scope, categoryFilter, searchQuery, sortMode]
   );
 
   const totalPages = Math.max(1, Math.ceil(filteredSoci.length / ROWS_PER_PAGE));
@@ -422,6 +434,35 @@ export function LibroSociView({
                 </option>
               ))}
             </select>
+
+            <div className="inline-flex items-center gap-1.5">
+              <label
+                htmlFor="libro-sort-select"
+                className="text-xs text-zinc-400 whitespace-nowrap"
+              >
+                Ordina:
+              </label>
+              <select
+                id="libro-sort-select"
+                aria-label="Ordina Libro Soci"
+                value={sortMode}
+                onChange={(e) => {
+                  setSortMode(e.target.value as SocioSortMode);
+                  setCurrentPage(1);
+                }}
+                className={`px-2.5 py-2 bg-[#0e1015] border rounded-lg text-xs focus:outline-none focus:border-amber-500 cursor-pointer ${
+                  sortMode !== 'default'
+                    ? 'border-amber-500/70 text-amber-200 font-medium'
+                    : 'border-[#2d3240] text-zinc-200'
+                }`}
+              >
+                {LIBRO_SORT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
         </div>
 
@@ -591,12 +632,183 @@ export function LibroSociView({
               <table className="w-full table-fixed text-left border-collapse">
                 <thead>
                   <tr className="border-b border-[#272b36] text-xs font-medium text-zinc-400 bg-[#13161c]">
-                    <th className="py-3 pl-4 pr-2 w-[64px]">N.</th>
-                    <th className="py-3 px-2.5 w-[23%]">Socio &amp; Nascita</th>
-                    <th className="py-3 px-2.5 w-[18%]">Contatti</th>
-                    <th className="py-3 px-2.5 w-[18%]">Ammissione &amp; Delibera</th>
-                    <th className="py-3 px-2.5 w-[14%]">Cat. / Tessera</th>
-                    <th className="py-3 px-2.5 w-[16%]">Quota &amp; Storico</th>
+                    <th className="py-3 pl-4 pr-2 w-[64px]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSortMode((prev) =>
+                            prev === 'default' || prev === 'prog_asc'
+                              ? 'prog_desc'
+                              : 'prog_asc'
+                          );
+                          setCurrentPage(1);
+                        }}
+                        title="Ordina per numero progressivo"
+                        className={`inline-flex items-center gap-1 hover:text-zinc-100 transition-colors cursor-pointer ${
+                          sortMode === 'default' ||
+                          sortMode === 'prog_asc' ||
+                          sortMode === 'prog_desc'
+                            ? 'text-amber-300 font-semibold'
+                            : ''
+                        }`}
+                      >
+                        <span>N.</span>
+                        {sortMode === 'prog_desc' ? (
+                          <ArrowDown className="w-3 h-3" />
+                        ) : (
+                          <ArrowUp className="w-3 h-3" />
+                        )}
+                      </button>
+                    </th>
+                    <th className="py-3 px-2.5 w-[23%]">
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSortMode((prev) =>
+                              prev === 'alpha_asc' ? 'alpha_desc' : 'alpha_asc'
+                            );
+                            setCurrentPage(1);
+                          }}
+                          title="Ordina alfabeticamente"
+                          className={`inline-flex items-center gap-1 hover:text-zinc-100 transition-colors cursor-pointer ${
+                            sortMode === 'alpha_asc' || sortMode === 'alpha_desc'
+                              ? 'text-amber-300 font-semibold'
+                              : ''
+                          }`}
+                        >
+                          <span>Socio</span>
+                          {sortMode === 'alpha_asc' ? (
+                            <ArrowUp className="w-3 h-3" />
+                          ) : sortMode === 'alpha_desc' ? (
+                            <ArrowDown className="w-3 h-3" />
+                          ) : (
+                            <ArrowUpDown className="w-3 h-3 opacity-50" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSortMode((prev) =>
+                              prev === 'birth_asc' ? 'birth_desc' : 'birth_asc'
+                            );
+                            setCurrentPage(1);
+                          }}
+                          title="Ordina per data di nascita"
+                          className={`inline-flex items-center gap-1 hover:text-zinc-100 transition-colors cursor-pointer ${
+                            sortMode === 'birth_asc' || sortMode === 'birth_desc'
+                              ? 'text-amber-300 font-semibold'
+                              : ''
+                          }`}
+                        >
+                          <span>Nascita</span>
+                          {sortMode === 'birth_asc' ? (
+                            <ArrowUp className="w-3 h-3" />
+                          ) : sortMode === 'birth_desc' ? (
+                            <ArrowDown className="w-3 h-3" />
+                          ) : (
+                            <ArrowUpDown className="w-3 h-3 opacity-50" />
+                          )}
+                        </button>
+                      </div>
+                    </th>
+                    <th className="py-3 px-2.5 w-[18%]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSortMode((prev) =>
+                            prev === 'contacts_asc' ? 'contacts_desc' : 'contacts_asc'
+                          );
+                          setCurrentPage(1);
+                        }}
+                        title="Ordina per email / contatto"
+                        className={`inline-flex items-center gap-1 hover:text-zinc-100 transition-colors cursor-pointer ${
+                          sortMode === 'contacts_asc' || sortMode === 'contacts_desc'
+                            ? 'text-amber-300 font-semibold'
+                            : ''
+                        }`}
+                      >
+                        <span>Contatti</span>
+                        {sortMode === 'contacts_asc' ? (
+                          <ArrowUp className="w-3 h-3" />
+                        ) : sortMode === 'contacts_desc' ? (
+                          <ArrowDown className="w-3 h-3" />
+                        ) : (
+                          <ArrowUpDown className="w-3 h-3 opacity-50" />
+                        )}
+                      </button>
+                    </th>
+                    <th className="py-3 px-2.5 w-[18%]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSortMode((prev) =>
+                            prev === 'ammissione_desc'
+                              ? 'ammissione_asc'
+                              : 'ammissione_desc'
+                          );
+                          setCurrentPage(1);
+                        }}
+                        title="Ordina per data di ammissione"
+                        className={`inline-flex items-center gap-1 hover:text-zinc-100 transition-colors cursor-pointer ${
+                          sortMode === 'ammissione_desc' ||
+                          sortMode === 'ammissione_asc'
+                            ? 'text-amber-300 font-semibold'
+                            : ''
+                        }`}
+                      >
+                        <span>Ammissione &amp; Delibera</span>
+                        {sortMode === 'ammissione_asc' ? (
+                          <ArrowUp className="w-3 h-3" />
+                        ) : sortMode === 'ammissione_desc' ? (
+                          <ArrowDown className="w-3 h-3" />
+                        ) : (
+                          <ArrowUpDown className="w-3 h-3 opacity-50" />
+                        )}
+                      </button>
+                    </th>
+                    <th className="py-3 px-2.5 w-[14%]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSortMode((prev) =>
+                            prev === 'category_asc' ? 'default' : 'category_asc'
+                          );
+                          setCurrentPage(1);
+                        }}
+                        title="Ordina per categoria e numero tessera"
+                        className={`inline-flex items-center gap-1 hover:text-zinc-100 transition-colors cursor-pointer ${
+                          sortMode === 'category_asc'
+                            ? 'text-amber-300 font-semibold'
+                            : ''
+                        }`}
+                      >
+                        <span>Cat. / Tessera</span>
+                        <ArrowUpDown className="w-3 h-3 opacity-50" />
+                      </button>
+                    </th>
+                    <th className="py-3 px-2.5 w-[16%]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSortMode((prev) =>
+                            prev === 'expiry_asc' ? 'status' : 'expiry_asc'
+                          );
+                          setCurrentPage(1);
+                        }}
+                        title="Ordina per scadenza tessera o stato quota"
+                        className={`inline-flex items-center gap-1 hover:text-zinc-100 transition-colors cursor-pointer ${
+                          sortMode === 'expiry_asc' ||
+                          sortMode === 'expiry_desc' ||
+                          sortMode === 'status'
+                            ? 'text-amber-300 font-semibold'
+                            : ''
+                        }`}
+                      >
+                        <span>Quota &amp; Storico</span>
+                        <ArrowUpDown className="w-3 h-3 opacity-50" />
+                      </button>
+                    </th>
                     <th className="py-3 pl-2 pr-4 w-[86px] text-right">Scheda</th>
                   </tr>
                 </thead>

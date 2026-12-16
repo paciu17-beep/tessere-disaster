@@ -12,6 +12,9 @@ export interface AcsiSyncMemberData {
   dataNascita?: string;
   luogoNascita?: string;
   sesso?: string;
+  consenso24?: 'Presto il consenso' | 'Non presto' | '';
+  consenso25?: 'Presto il consenso' | 'Non presto' | '';
+  autorizzazioneImmagine?: 'Autorizzo' | 'Non autorizzo' | '';
 }
 
 export interface AcsiExtractorOptions {
@@ -322,11 +325,14 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     dataNascita: member.dataNascita || cfDecoded?.dataNascita || '',
     luogoNascita: member.luogoNascita || cfDecoded?.luogoNascita || '',
     sesso: member.sesso || cfDecoded?.sesso || '',
+    consenso24: member.consenso24 || '',
+    consenso25: member.consenso25 || '',
+    autorizzazioneImmagine: member.autorizzazioneImmagine || '',
   };
 
   return `(() => {
   const data = ${JSON.stringify(payload)};
-  const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const norm = (s) => String(s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const esc = (v) => (typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(v) : String(v).replace(/"/g, '\\\\"'));
   const labelFor = (el) => {
     const id = el.id ? document.querySelector('label[for="' + esc(el.id) + '"]') : null;
@@ -356,6 +362,87 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     el.dispatchEvent(new Event('blur', { bubbles: true }));
     return true;
   };
+  const toBoolChoice = (val) => {
+    const n = norm(val);
+    if (!n) return null;
+    if (n.includes('non presto') || n.includes('non autorizzo') || n === 'no' || n === '0' || n === 'false') return 'no';
+    if (n.includes('presto') || n.includes('autorizzo') || n === 'si' || n === 'yes' || n === '1' || n === 'true') return 'si';
+    return null;
+  };
+  const radioChoice = (el) => {
+    const idLbl = el.id ? document.querySelector('label[for="' + esc(el.id) + '"]') : null;
+    const lbl = el.closest('label');
+    const itemWrap = el.closest('.v-radio, .form-check, .custom-control, .radio, .el-radio');
+    const siblingText = el.nextElementSibling ? el.nextElementSibling.textContent : '';
+    const raw = norm([idLbl?.textContent, lbl?.textContent, itemWrap?.textContent, siblingText, el.getAttribute('aria-label'), el.value].filter(Boolean).join(' '));
+    if (/\\b(si|yes|true)\\b/.test(raw) && !/\\bno\\b/.test(raw)) return 'si';
+    if (/\\bno\\b|\\bfalse\\b/.test(raw)) return 'no';
+    if (el.value === '1' || el.value === 'Y') return 'si';
+    if (el.value === '0' || el.value === 'N') return 'no';
+    return null;
+  };
+  const radioTopic = (el) => {
+    const attrHint = norm([el.getAttribute('name'), el.id, el.getAttribute('formcontrolname'), el.getAttribute('data-vv-name')].filter(Boolean).join(' '));
+    const checkHint = (txt, isAttr) => {
+      const has24 = txt.includes('punto 2 4') || /\\b2 4\\b/.test(txt) || (isAttr && (txt.includes('24') || txt.includes('2 4')));
+      const has25 = txt.includes('punto 2 5') || /\\b2 5\\b/.test(txt) || (isAttr && (txt.includes('25') || txt.includes('2 5')));
+      const hasImg = txt.includes('fotografie') || txt.includes('riprese audio') || txt.includes('propria immagine') || txt.includes('autorizzato acsi') || txt.includes('marketing promo') || (isAttr && (txt.includes('image') || txt.includes('immagine') || txt.includes('photo')));
+      const count = (has24 ? 1 : 0) + (has25 ? 1 : 0) + (hasImg ? 1 : 0);
+      if (count === 1) {
+        if (has24) return 'consenso24';
+        if (has25) return 'consenso25';
+        if (hasImg) return 'autorizzazioneImmagine';
+      }
+      return count > 1 ? 'MULTI' : null;
+    };
+    const fromAttr = checkHint(attrHint, true);
+    if (fromAttr && fromAttr !== 'MULTI') return fromAttr;
+    let cur = el.parentElement;
+    for (let depth = 0; depth < 7 && cur; depth++) {
+      const hit = checkHint(norm(cur.textContent || ''), false);
+      if (hit && hit !== 'MULTI') return hit;
+      if (!hit && cur.previousElementSibling) {
+        const prevHit = checkHint(norm(cur.previousElementSibling.textContent || ''), false);
+        if (prevHit && prevHit !== 'MULTI') return prevHit;
+      }
+      if (hit === 'MULTI') {
+        const radiosInBlock = [...cur.querySelectorAll('input[type="radio"]')];
+        const groups = [];
+        for (const r of radiosInBlock) {
+          const gKey = r.name || r.closest('[role="radiogroup"], .v-input--radio-group, .form-group, div')?.outerHTML?.slice(0, 60) || '';
+          if (!groups.length || (r.name ? groups[groups.length - 1].key !== r.name : groups[groups.length - 1].els.length >= 2 && groups[groups.length - 1].key !== gKey)) {
+            groups.push({ key: r.name || gKey, els: [r] });
+          } else {
+            groups[groups.length - 1].els.push(r);
+          }
+        }
+        const idx = groups.findIndex((g) => g.els.includes(el));
+        if (groups.length >= 3 && idx >= groups.length - 3) {
+          const tailIdx = idx - (groups.length - 3);
+          return ['consenso24', 'consenso25', 'autorizzazioneImmagine'][tailIdx] || null;
+        }
+        break;
+      }
+      cur = cur.parentElement;
+    }
+    return null;
+  };
+  const selectRadio = (el) => {
+    if (!el) return false;
+    if (!el.checked) {
+      el.click();
+      if (!el.checked) {
+        const lbl = (el.id && document.querySelector('label[for="' + esc(el.id) + '"]')) || el.closest('label, .v-radio, .custom-control, .form-check');
+        if (lbl) lbl.click();
+      }
+      if (!el.checked) {
+        el.checked = true;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
+    return true;
+  };
   const inputs = [...document.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select')];
   let filled = 0;
   const matched = [];
@@ -369,6 +456,19 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     else if ((hint.includes('cellulare') || hint.includes('telefono') || hint.includes('mobile') || hint.includes('phone')) && setVal(el, data.telefono)) { filled++; matched.push('telefono'); }
     else if ((hint.includes('data di nascita') || hint.includes('data nascita')) && setVal(el, data.dataNascita)) { filled++; matched.push('dataNascita'); }
   }
+  const desiredConsents = {
+    consenso24: toBoolChoice(data.consenso24),
+    consenso25: toBoolChoice(data.consenso25),
+    autorizzazioneImmagine: toBoolChoice(data.autorizzazioneImmagine),
+  };
+  for (const r of document.querySelectorAll('input[type="radio"]')) {
+    const topic = radioTopic(r);
+    const choice = radioChoice(r);
+    if (!topic || !choice) continue;
+    if (desiredConsents[topic] && desiredConsents[topic] === choice) {
+      if (selectRadio(r)) { filled++; matched.push(topic + ':' + choice); }
+    }
+  }
   console.log('[DIS_ASTER] Campi compilati su ACSI:', filled, matched);
   if (filled === 0) {
     console.warn('[DIS_ASTER] Nessun campo riconosciuto in questa pagina. Assicurati di essere nella schermata di inserimento/modifica tesserato.');
@@ -379,7 +479,7 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
 
 export function buildReadAcsiConsoleScript(): string {
   return `(() => {
-  const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const norm = (s) => String(s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const esc = (v) => (typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(v) : String(v).replace(/"/g, '\\\\"'));
   const labelFor = (el) => {
     const id = el.id ? document.querySelector('label[for="' + esc(el.id) + '"]') : null;
@@ -398,7 +498,65 @@ export function buildReadAcsiConsoleScript(): string {
       el.id,
     ].filter(Boolean).join(' '));
   };
-  const out = { cognome: '', nome: '', cf: '', email: '', telefono: '' };
+  const radioChoice = (el) => {
+    const idLbl = el.id ? document.querySelector('label[for="' + esc(el.id) + '"]') : null;
+    const lbl = el.closest('label');
+    const itemWrap = el.closest('.v-radio, .form-check, .custom-control, .radio, .el-radio');
+    const siblingText = el.nextElementSibling ? el.nextElementSibling.textContent : '';
+    const raw = norm([idLbl?.textContent, lbl?.textContent, itemWrap?.textContent, siblingText, el.getAttribute('aria-label'), el.value].filter(Boolean).join(' '));
+    if (/\\b(si|yes|true)\\b/.test(raw) && !/\\bno\\b/.test(raw)) return 'si';
+    if (/\\bno\\b|\\bfalse\\b/.test(raw)) return 'no';
+    if (el.value === '1' || el.value === 'Y') return 'si';
+    if (el.value === '0' || el.value === 'N') return 'no';
+    return null;
+  };
+  const radioTopic = (el) => {
+    const attrHint = norm([el.getAttribute('name'), el.id, el.getAttribute('formcontrolname'), el.getAttribute('data-vv-name')].filter(Boolean).join(' '));
+    const checkHint = (txt, isAttr) => {
+      const has24 = txt.includes('punto 2 4') || /\\b2 4\\b/.test(txt) || (isAttr && (txt.includes('24') || txt.includes('2 4')));
+      const has25 = txt.includes('punto 2 5') || /\\b2 5\\b/.test(txt) || (isAttr && (txt.includes('25') || txt.includes('2 5')));
+      const hasImg = txt.includes('fotografie') || txt.includes('riprese audio') || txt.includes('propria immagine') || txt.includes('autorizzato acsi') || txt.includes('marketing promo') || (isAttr && (txt.includes('image') || txt.includes('immagine') || txt.includes('photo')));
+      const count = (has24 ? 1 : 0) + (has25 ? 1 : 0) + (hasImg ? 1 : 0);
+      if (count === 1) {
+        if (has24) return 'consenso24';
+        if (has25) return 'consenso25';
+        if (hasImg) return 'autorizzazioneImmagine';
+      }
+      return count > 1 ? 'MULTI' : null;
+    };
+    const fromAttr = checkHint(attrHint, true);
+    if (fromAttr && fromAttr !== 'MULTI') return fromAttr;
+    let cur = el.parentElement;
+    for (let depth = 0; depth < 7 && cur; depth++) {
+      const hit = checkHint(norm(cur.textContent || ''), false);
+      if (hit && hit !== 'MULTI') return hit;
+      if (!hit && cur.previousElementSibling) {
+        const prevHit = checkHint(norm(cur.previousElementSibling.textContent || ''), false);
+        if (prevHit && prevHit !== 'MULTI') return prevHit;
+      }
+      if (hit === 'MULTI') {
+        const radiosInBlock = [...cur.querySelectorAll('input[type="radio"]')];
+        const groups = [];
+        for (const r of radiosInBlock) {
+          const gKey = r.name || r.closest('[role="radiogroup"], .v-input--radio-group, .form-group, div')?.outerHTML?.slice(0, 60) || '';
+          if (!groups.length || (r.name ? groups[groups.length - 1].key !== r.name : groups[groups.length - 1].els.length >= 2 && groups[groups.length - 1].key !== gKey)) {
+            groups.push({ key: r.name || gKey, els: [r] });
+          } else {
+            groups[groups.length - 1].els.push(r);
+          }
+        }
+        const idx = groups.findIndex((g) => g.els.includes(el));
+        if (groups.length >= 3 && idx >= groups.length - 3) {
+          const tailIdx = idx - (groups.length - 3);
+          return ['consenso24', 'consenso25', 'autorizzazioneImmagine'][tailIdx] || null;
+        }
+        break;
+      }
+      cur = cur.parentElement;
+    }
+    return null;
+  };
+  const out = { cognome: '', nome: '', cf: '', email: '', telefono: '', consenso24: '', consenso25: '', autorizzazioneImmagine: '' };
   for (const el of document.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select')) {
     const val = (el.value || '').trim();
     if (!val) continue;
@@ -408,6 +566,14 @@ export function buildReadAcsiConsoleScript(): string {
     else if (!out.cf && (hint.includes('codice fiscale') || hint.includes('taxcode') || hint === 'cf')) out.cf = val.toUpperCase();
     else if (!out.email && (hint.includes('email') || hint.includes('mail'))) out.email = val.toLowerCase();
     else if (!out.telefono && (hint.includes('cellulare') || hint.includes('telefono') || hint.includes('mobile') || hint.includes('phone'))) out.telefono = val;
+  }
+  for (const r of document.querySelectorAll('input[type="radio"]:checked')) {
+    const topic = radioTopic(r);
+    const choice = radioChoice(r);
+    if (!topic || !choice) continue;
+    if (topic === 'consenso24') out.consenso24 = choice === 'si' ? 'Presto il consenso' : 'Non presto';
+    else if (topic === 'consenso25') out.consenso25 = choice === 'si' ? 'Presto il consenso' : 'Non presto';
+    else if (topic === 'autorizzazioneImmagine') out.autorizzazioneImmagine = choice === 'si' ? 'Autorizzo' : 'Non autorizzo';
   }
   const text = JSON.stringify(out, null, 2);
   if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(() => {});
@@ -422,9 +588,9 @@ export async function generateAcsiChromeExtensionZip(): Promise<Blob> {
   const manifest = {
     manifest_version: 3,
     name: 'APS DIS_ASTER ↔ ACSI Online Sync',
-    version: '1.0.0',
+    version: '1.1.0',
     description:
-      'Sincronizza in tempo reale i campi socio tra acsionline.org e il modulo APS DIS_ASTER (tessere-disaster).',
+      'Sincronizza in tempo reale i campi e i consensi (2.4, 2.5, immagine) tra acsionline.org e il modulo APS DIS_ASTER (tessere-disaster).',
     permissions: ['storage', 'tabs'],
     host_permissions: [
       'https://www.acsionline.org/*',
@@ -531,10 +697,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   let lastFingerprint = '';
   let debounceTimer = null;
 
-  const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const norm = (s) => String(s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
   const fingerprint = (d) =>
-    [d?.cognome || '', d?.nome || '', d?.cf || '', d?.email || '', d?.telefono || ''].join('|');
+    [
+      d?.cognome || '',
+      d?.nome || '',
+      d?.cf || '',
+      d?.email || '',
+      d?.telefono || '',
+      d?.consenso24 || '',
+      d?.consenso25 || '',
+      d?.autorizzazioneImmagine || '',
+    ].join('|');
 
   const esc = (v) => (typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(v) : String(v).replace(/"/g, '\\\\"'));
 
@@ -569,8 +744,90 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     el.dispatchEvent(new Event('blur', { bubbles: true }));
   };
 
+  const toBoolChoice = (val) => {
+    const n = norm(val);
+    if (!n) return null;
+    if (n.includes('non presto') || n.includes('non autorizzo') || n === 'no' || n === '0' || n === 'false') return 'no';
+    if (n.includes('presto') || n.includes('autorizzo') || n === 'si' || n === 'yes' || n === '1' || n === 'true') return 'si';
+    return null;
+  };
+
+  const radioChoice = (el) => {
+    const idLbl = el.id ? document.querySelector('label[for="' + esc(el.id) + '"]') : null;
+    const lbl = el.closest('label');
+    const itemWrap = el.closest('.v-radio, .form-check, .custom-control, .radio, .el-radio');
+    const siblingText = el.nextElementSibling ? el.nextElementSibling.textContent : '';
+    const raw = norm([idLbl?.textContent, lbl?.textContent, itemWrap?.textContent, siblingText, el.getAttribute('aria-label'), el.value].filter(Boolean).join(' '));
+    if (/\\b(si|yes|true)\\b/.test(raw) && !/\\bno\\b/.test(raw)) return 'si';
+    if (/\\bno\\b|\\bfalse\\b/.test(raw)) return 'no';
+    if (el.value === '1' || el.value === 'Y') return 'si';
+    if (el.value === '0' || el.value === 'N') return 'no';
+    return null;
+  };
+
+  const radioTopic = (el) => {
+    const attrHint = norm([el.getAttribute('name'), el.id, el.getAttribute('formcontrolname'), el.getAttribute('data-vv-name')].filter(Boolean).join(' '));
+    const checkHint = (txt, isAttr) => {
+      const has24 = txt.includes('punto 2 4') || /\\b2 4\\b/.test(txt) || (isAttr && (txt.includes('24') || txt.includes('2 4')));
+      const has25 = txt.includes('punto 2 5') || /\\b2 5\\b/.test(txt) || (isAttr && (txt.includes('25') || txt.includes('2 5')));
+      const hasImg = txt.includes('fotografie') || txt.includes('riprese audio') || txt.includes('propria immagine') || txt.includes('autorizzato acsi') || txt.includes('marketing promo') || (isAttr && (txt.includes('image') || txt.includes('immagine') || txt.includes('photo')));
+      const count = (has24 ? 1 : 0) + (has25 ? 1 : 0) + (hasImg ? 1 : 0);
+      if (count === 1) {
+        if (has24) return 'consenso24';
+        if (has25) return 'consenso25';
+        if (hasImg) return 'autorizzazioneImmagine';
+      }
+      return count > 1 ? 'MULTI' : null;
+    };
+    const fromAttr = checkHint(attrHint, true);
+    if (fromAttr && fromAttr !== 'MULTI') return fromAttr;
+    let cur = el.parentElement;
+    for (let depth = 0; depth < 7 && cur; depth++) {
+      const hit = checkHint(norm(cur.textContent || ''), false);
+      if (hit && hit !== 'MULTI') return hit;
+      if (!hit && cur.previousElementSibling) {
+        const prevHit = checkHint(norm(cur.previousElementSibling.textContent || ''), false);
+        if (prevHit && prevHit !== 'MULTI') return prevHit;
+      }
+      if (hit === 'MULTI') {
+        const radiosInBlock = [...cur.querySelectorAll('input[type="radio"]')];
+        const groups = [];
+        for (const r of radiosInBlock) {
+          const gKey = r.name || r.closest('[role="radiogroup"], .v-input--radio-group, .form-group, div')?.outerHTML?.slice(0, 60) || '';
+          if (!groups.length || (r.name ? groups[groups.length - 1].key !== r.name : groups[groups.length - 1].els.length >= 2 && groups[groups.length - 1].key !== gKey)) {
+            groups.push({ key: r.name || gKey, els: [r] });
+          } else {
+            groups[groups.length - 1].els.push(r);
+          }
+        }
+        const idx = groups.findIndex((g) => g.els.includes(el));
+        if (groups.length >= 3 && idx >= groups.length - 3) {
+          const tailIdx = idx - (groups.length - 3);
+          return ['consenso24', 'consenso25', 'autorizzazioneImmagine'][tailIdx] || null;
+        }
+        break;
+      }
+      cur = cur.parentElement;
+    }
+    return null;
+  };
+
+  const selectRadio = (el) => {
+    if (!el || el.checked) return;
+    el.click();
+    if (!el.checked) {
+      const lbl = (el.id && document.querySelector('label[for="' + esc(el.id) + '"]')) || el.closest('label, .v-radio, .custom-control, .form-check');
+      if (lbl) lbl.click();
+    }
+    if (!el.checked) {
+      el.checked = true;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  };
+
   const readAcsiFields = () => {
-    const data = { cognome: '', nome: '', cf: '', email: '', telefono: '', dataNascita: '' };
+    const data = { cognome: '', nome: '', cf: '', email: '', telefono: '', dataNascita: '', consenso24: '', consenso25: '', autorizzazioneImmagine: '' };
     const fields = document.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select');
     for (const el of fields) {
       const val = (el.value || '').trim();
@@ -583,6 +840,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       else if (!data.email && (hint.includes('email') || hint.includes('mail'))) data.email = val.toLowerCase();
       else if (!data.telefono && (hint.includes('cellulare') || hint.includes('telefono') || hint.includes('mobile') || hint.includes('phone'))) data.telefono = val;
       else if (!data.dataNascita && (hint.includes('data di nascita') || hint.includes('data nascita'))) data.dataNascita = val;
+    }
+    for (const r of document.querySelectorAll('input[type="radio"]:checked')) {
+      const topic = radioTopic(r);
+      const choice = radioChoice(r);
+      if (!topic || !choice) continue;
+      if (topic === 'consenso24') data.consenso24 = choice === 'si' ? 'Presto il consenso' : 'Non presto';
+      else if (topic === 'consenso25') data.consenso25 = choice === 'si' ? 'Presto il consenso' : 'Non presto';
+      else if (topic === 'autorizzazioneImmagine') data.autorizzazioneImmagine = choice === 'si' ? 'Autorizzo' : 'Non autorizzo';
     }
     return data;
   };
@@ -601,13 +866,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       else if ((hint.includes('cellulare') || hint.includes('telefono') || hint.includes('mobile') || hint.includes('phone')) && data.telefono) setNativeValue(el, data.telefono);
       else if ((hint.includes('data di nascita') || hint.includes('data nascita')) && data.dataNascita) setNativeValue(el, data.dataNascita);
     }
+    const desiredConsents = {
+      consenso24: toBoolChoice(data.consenso24),
+      consenso25: toBoolChoice(data.consenso25),
+      autorizzazioneImmagine: toBoolChoice(data.autorizzazioneImmagine),
+    };
+    for (const r of document.querySelectorAll('input[type="radio"]')) {
+      const topic = radioTopic(r);
+      const choice = radioChoice(r);
+      if (!topic || !choice) continue;
+      if (desiredConsents[topic] && desiredConsents[topic] === choice) {
+        selectRadio(r);
+      }
+    }
   };
 
   if (isAcsiSite) {
     const pushFromAcsi = () => {
       if (Date.now() < suppressUntil) return;
       const data = readAcsiFields();
-      if (!data.cognome && !data.nome && !data.cf && !data.email && !data.telefono) return;
+      if (!data.cognome && !data.nome && !data.cf && !data.email && !data.telefono && !data.consenso24 && !data.consenso25 && !data.autorizzazioneImmagine) return;
       const fp = fingerprint(data);
       if (fp === lastFingerprint) return;
       lastFingerprint = fp;
@@ -701,10 +979,15 @@ function renderState() {
     toggleEl.checked = res.syncEnabled !== false;
     if (res.lastData) {
       const d = res.lastData;
+      const c24 = d.consenso24 ? (d.consenso24.startsWith('Presto') ? '2.4: Sì' : '2.4: No') : '';
+      const c25 = d.consenso25 ? (d.consenso25.startsWith('Presto') ? '2.5: Sì' : '2.5: No') : '';
+      const img = d.autorizzazioneImmagine ? (d.autorizzazioneImmagine === 'Autorizzo' ? 'Img: Sì' : 'Img: No') : '';
+      const choices = [c24, c25, img].filter(Boolean).join(' · ');
       previewEl.innerHTML =
         '<strong>' + (d.cognome || '') + ' ' + (d.nome || '') + '</strong><br/>' +
         '<span class="mono">' + (d.cf || 'CF mancante') + '</span><br/>' +
-        '<span>' + (d.email || '') + (d.telefono ? ' · ' + d.telefono : '') + '</span>';
+        '<span>' + (d.email || '') + (d.telefono ? ' · ' + d.telefono : '') + '</span>' +
+        (choices ? '<br/><span class="mono">' + choices + '</span>' : '');
     }
   });
 }

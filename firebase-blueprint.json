@@ -78,6 +78,10 @@
           "type": "boolean",
           "description": "Indica se la tessera fisica/ACSI del socio è stata emessa/completata (solo Admin)."
         },
+        "tesseraAltraAssociazione": {
+          "type": "boolean",
+          "description": "Indica se il socio è già tesserato presso un'altra associazione (solo Admin)."
+        },
         "importoPagato": {
           "type": "number",
           "description": "Importo versato in Euro registrato nella ricevuta (solo Admin)."

@@ -10,6 +10,9 @@ import {
 import * as XLSX from 'xlsx';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   BookOpen,
   CalendarClock,
   CheckCircle2,
@@ -53,6 +56,11 @@ import {
   type MembershipExpiryInfo,
 } from '../utils/membershipExpiry';
 import { generaRicevutaPDF, generaSocioPDF } from '../utils/pdfGenerator';
+import {
+  LINEUP_SORT_OPTIONS,
+  sortSociList,
+  type SocioSortMode,
+} from '../utils/socioSorting';
 import { parseExcelRows } from '../utils/validation';
 import { AcsiToolsModal } from './AcsiToolsModal';
 import { CfBarcode } from './CfBarcode';
@@ -136,6 +144,7 @@ export function LineupArchivio({
   const [statusFilter, setStatusFilter] = useState<
     'all' | 'libro' | 'active' | 'todo' | 'expiring' | 'ceased'
   >('all');
+  const [sortMode, setSortMode] = useState<SocioSortMode>('default');
   const [showAllExpiring, setShowAllExpiring] = useState(false);
   const [showLibroSociRules, setShowLibroSociRules] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
@@ -147,6 +156,7 @@ export function LineupArchivio({
   const [isDeleting, setIsDeleting] = useState(false);
 
   const [togglingTesseraId, setTogglingTesseraId] = useState<string | null>(null);
+  const [togglingAltraAssId, setTogglingAltraAssId] = useState<string | null>(null);
   const [downloadingPdfId, setDownloadingPdfId] = useState<string | null>(null);
   const [renewModalSocio, setRenewModalSocio] = useState<Socio | null>(null);
   const [isRenewing, setIsRenewing] = useState(false);
@@ -281,7 +291,7 @@ export function LineupArchivio({
     }
   };
 
-  const handleOpenAcsiForSocio = (s: Socio) => {
+  const handleSendSocioToExtension = (s: Socio) => {
     const birth = getSocioBirthInfo(s);
     const payload: AcsiSyncMemberData = {
       cognome: (s.cognome || '').trim().toUpperCase(),
@@ -292,6 +302,9 @@ export function LineupArchivio({
       dataNascita: birth.dataNascita || '',
       luogoNascita: birth.luogoNascita || '',
       sesso: birth.sesso || '',
+      consenso24: s.consenso24 || '',
+      consenso25: s.consenso25 || '',
+      autorizzazioneImmagine: s.autorizzazioneImmagine || '',
     };
     window.postMessage(
       {
@@ -302,8 +315,9 @@ export function LineupArchivio({
       window.location.origin
     );
     setAcsiSyncMember(payload);
-    setAcsiToolsTab('sync');
-    setAcsiToolsOpen(true);
+    onNotify(
+      `Dati di ${s.cognome} ${s.nome} inviati all’estensione Chrome (se aperta su ACSI Online).`
+    );
   };
 
   const handleAssignProgressivi = async () => {
@@ -533,6 +547,43 @@ export function LineupArchivio({
     }
   };
 
+  const handleToggleTesseraAltraAssociazione = async (s: Socio) => {
+    if (!isAdmin || togglingAltraAssId) return;
+    const nextValue = !s.tesseraAltraAssociazione;
+    setTogglingAltraAssId(s.id);
+    try {
+      try {
+        await updateDoc(doc(db, 'soci', s.id), {
+          tesseraAltraAssociazione: nextValue,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `soci/${s.id}`);
+      }
+
+      setCfLookupResults((prev) =>
+        prev.map((item) =>
+          item.id === s.id
+            ? { ...item, tesseraAltraAssociazione: nextValue }
+            : item
+        )
+      );
+      onNotify(
+        nextValue
+          ? `Tessera altra associazione segnata per ${s.cognome} ${s.nome}.`
+          : `Tessera altra associazione rimossa per ${s.cognome} ${s.nome}.`
+      );
+    } catch (err) {
+      onNotify(
+        err instanceof Error
+          ? err.message
+          : 'Errore durante aggiornamento stato tessera altra associazione.'
+      );
+    } finally {
+      setTogglingAltraAssId(null);
+    }
+  };
+
   const handleDownloadSocioPdf = async (s: Socio) => {
     if (downloadingPdfId) return;
     setDownloadingPdfId(s.id);
@@ -605,7 +656,7 @@ export function LineupArchivio({
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, statusFilter]);
+  }, [searchQuery, statusFilter, sortMode]);
 
   useEffect(() => {
     if (!isAdmin || !hasMoreOnServer) {
@@ -747,26 +798,20 @@ export function LineupArchivio({
         })
       : soci;
 
+    let scopedList = baseList;
+
     if (isAdmin && statusFilter === 'libro') {
-      return baseList
+      scopedList = baseList
         .filter((s) => isInLibroSoci(s))
         .sort((a, b) => (a.numeroProgressivo ?? 0) - (b.numeroProgressivo ?? 0));
-    }
-
-    if (isAdmin && statusFilter === 'active') {
-      return baseList.filter((s) => !isSocioCessato(s));
-    }
-
-    if (isAdmin && statusFilter === 'ceased') {
-      return baseList.filter((s) => isSocioCessato(s));
-    }
-
-    if (isAdmin && statusFilter === 'todo') {
-      return baseList.filter((s) => !s.tesseraFatta && !isSocioCessato(s));
-    }
-
-    if (isAdmin && statusFilter === 'expiring') {
-      return baseList
+    } else if (isAdmin && statusFilter === 'active') {
+      scopedList = baseList.filter((s) => !isSocioCessato(s));
+    } else if (isAdmin && statusFilter === 'ceased') {
+      scopedList = baseList.filter((s) => isSocioCessato(s));
+    } else if (isAdmin && statusFilter === 'todo') {
+      scopedList = baseList.filter((s) => !s.tesseraFatta && !isSocioCessato(s));
+    } else if (isAdmin && statusFilter === 'expiring') {
+      scopedList = baseList
         .filter((s) => {
           if (isSocioCessato(s)) return false;
           const info = expiryById.get(s.id) ?? getMembershipExpiryInfo(s);
@@ -789,8 +834,10 @@ export function LineupArchivio({
         });
     }
 
-    return baseList;
-  }, [soci, combinedSoci, searchQuery, isAdmin, statusFilter, expiryById]);
+    return sortMode === 'default'
+      ? scopedList
+      : sortSociList(scopedList, sortMode, expiryById);
+  }, [soci, combinedSoci, searchQuery, isAdmin, statusFilter, sortMode, expiryById]);
 
   const totalPages = Math.max(1, Math.ceil(filteredSoci.length / ROWS_PER_PAGE));
   const safePage = Math.min(currentPage, totalPages);
@@ -1566,6 +1613,34 @@ export function LineupArchivio({
               </div>
             )}
 
+            {isAdmin && (
+              <div className="inline-flex items-center gap-1.5">
+                <label
+                  htmlFor="lineup-sort-select"
+                  className="text-xs text-zinc-400 whitespace-nowrap"
+                >
+                  Ordina:
+                </label>
+                <select
+                  id="lineup-sort-select"
+                  aria-label="Ordina nominativi nella cartella selezionata"
+                  value={sortMode}
+                  onChange={(e) => setSortMode(e.target.value as SocioSortMode)}
+                  className={`px-2.5 py-2 bg-[#0e1015] border rounded-lg text-xs focus:outline-none focus:border-amber-500 cursor-pointer ${
+                    sortMode !== 'default'
+                      ? 'border-amber-500/70 text-amber-200 font-medium'
+                      : 'border-[#2d3240] text-zinc-200'
+                  }`}
+                >
+                  {LINEUP_SORT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             {isAdmin && selectedIds.length > 0 && (
               <div className="flex items-center gap-3 shrink-0">
                 <span className="text-xs text-zinc-400 tabular-nums">
@@ -1698,7 +1773,7 @@ export function LineupArchivio({
                   key={s.id}
                   className={`p-4 space-y-3 ${cessato ? 'bg-zinc-900/45' : ''}`}
                 >
-                  <div className="space-y-2">
+                  <div className="space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0 flex-wrap">
                         {isAdmin && (
@@ -1751,45 +1826,75 @@ export function LineupArchivio({
                       )}
                     </div>
 
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="font-semibold text-base leading-snug text-zinc-100 break-words">
-                          <span>{s.cognome}</span>{' '}
-                          <span className="font-normal text-zinc-300">{s.nome}</span>
-                        </div>
-                        <div className="mt-0.5 font-mono text-xs text-zinc-300 tabular-nums break-all">
-                          {s.cf}
-                          {isAdmin && s.numeroTessera ? ` · Tessera ${s.numeroTessera}` : ''}
-                        </div>
+                    <div className="min-w-0">
+                      <div className="font-semibold text-base leading-snug text-zinc-100 break-words">
+                        <span>{s.cognome}</span>{' '}
+                        <span className="font-normal text-zinc-300">{s.nome}</span>
                       </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-xs text-zinc-300 tabular-nums">
+                        <span className="whitespace-nowrap">{s.cf}</span>
+                        {isAdmin && s.numeroTessera && (
+                          <>
+                            <span className="text-zinc-600" aria-hidden="true">
+                              ·
+                            </span>
+                            <span className="whitespace-nowrap text-zinc-300">
+                              Tessera {s.numeroTessera}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
 
-                      {isAdmin && (
+                    {isAdmin && (
+                      <div className="flex flex-col gap-1 rounded-lg bg-[#0e1015]/80 border border-[#242834] px-3 py-2">
                         <button
                           type="button"
                           disabled={togglingTesseraId === s.id}
                           onClick={() => void handleToggleTesseraFatta(s)}
-                          className={`inline-flex items-center justify-end gap-1.5 min-h-[28px] text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 shrink-0 ${
+                          className={`inline-flex items-center justify-start gap-2 w-full min-h-[28px] text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 text-left ${
                             s.tesseraFatta
                               ? 'text-emerald-400 hover:text-emerald-300'
-                              : 'text-zinc-400 hover:text-zinc-200'
+                              : 'text-zinc-300 hover:text-zinc-100'
                           }`}
                         >
                           {togglingTesseraId === s.id ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                           ) : s.tesseraFatta ? (
-                            <CheckSquare className="w-3.5 h-3.5 shrink-0" />
+                            <CheckSquare className="w-4 h-4 shrink-0" />
                           ) : (
-                            <Square className="w-3.5 h-3.5 shrink-0" />
+                            <Square className="w-4 h-4 shrink-0" />
                           )}
                           <span>
                             {s.tesseraFatta ? 'Tessera fatta' : 'Tessera da fare'}
                           </span>
                         </button>
-                      )}
-                    </div>
+                        <button
+                          type="button"
+                          disabled={togglingAltraAssId === s.id}
+                          onClick={() =>
+                            void handleToggleTesseraAltraAssociazione(s)
+                          }
+                          className={`inline-flex items-center justify-start gap-2 w-full min-h-[28px] text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 text-left ${
+                            s.tesseraAltraAssociazione
+                              ? 'text-sky-400 hover:text-sky-300'
+                              : 'text-zinc-300 hover:text-zinc-100'
+                          }`}
+                        >
+                          {togglingAltraAssId === s.id ? (
+                            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                          ) : s.tesseraAltraAssociazione ? (
+                            <CheckSquare className="w-4 h-4 shrink-0" />
+                          ) : (
+                            <Square className="w-4 h-4 shrink-0" />
+                          )}
+                          <span>Tessera altra associazione</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
 
-                  <div className="space-y-1 text-xs text-zinc-400">
+                  <div className="space-y-1.5 text-xs text-zinc-400">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                       <span className="font-mono text-zinc-300 tabular-nums">
                         {s.telefono || '—'}
@@ -1812,30 +1917,28 @@ export function LineupArchivio({
                       )}
                     </div>
                     {s.email && (
-                      <div className="text-zinc-400 break-all">{s.email}</div>
+                      <div className="text-zinc-400 break-words">{s.email}</div>
+                    )}
+                    {(birth.dataNascita || birth.luogoNascita) && (
+                      <div>
+                        <span className="text-zinc-500">Nascita:</span>{' '}
+                        <span className="text-zinc-300">
+                          {[birth.luogoNascita, birth.dataNascita]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </span>
+                      </div>
+                    )}
+                    {isAdmin && (s.dataAmmissione || s.estremiDelibera) && (
+                      <div>
+                        <span className="text-zinc-500">Ammissione:</span>{' '}
+                        <span className="text-zinc-300">
+                          {s.dataAmmissione || '—'}
+                          {s.estremiDelibera ? ` · ${s.estremiDelibera}` : ''}
+                        </span>
+                      </div>
                     )}
                   </div>
-
-                  {(birth.dataNascita || birth.luogoNascita) && (
-                    <div className="text-xs text-zinc-400">
-                      Nascita:{' '}
-                      <span className="text-zinc-300">
-                        {[birth.luogoNascita, birth.dataNascita]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </span>
-                    </div>
-                  )}
-
-                  {isAdmin && (s.dataAmmissione || s.estremiDelibera) && (
-                    <div className="text-xs text-zinc-400">
-                      Ammissione:{' '}
-                      <span className="text-zinc-300">
-                        {s.dataAmmissione || '—'}
-                        {s.estremiDelibera ? ` · ${s.estremiDelibera}` : ''}
-                      </span>
-                    </div>
-                  )}
 
                   {cessato && (
                     <div className="text-xs font-medium text-rose-400 flex items-center gap-1.5">
@@ -1933,11 +2036,11 @@ export function LineupArchivio({
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleOpenAcsiForSocio(s)}
+                          onClick={() => handleSendSocioToExtension(s)}
                           className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-zinc-800 hover:bg-zinc-700 text-amber-300 border border-[#2d3240] text-xs font-medium rounded-md transition-colors cursor-pointer"
                         >
-                          <Chrome className="w-3.5 h-3.5" />
-                          Invia ad ACSI
+                          <Chrome className="w-3.5 h-3.5 shrink-0" />
+                          <span>Invia all&apos;estensione</span>
                         </button>
                         <button
                           type="button"
@@ -1975,12 +2078,178 @@ export function LineupArchivio({
                         />
                       </th>
                     )}
-                    <th className="py-3 px-2.5">Socio &amp; Codice Fiscale</th>
-                    <th className="py-3 px-2.5 w-[170px]">Contatti</th>
-                    {isAdmin && <th className="py-3 px-2.5 w-[138px]">Stato</th>}
+                    <th className="py-3 px-2.5">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSortMode((prev) =>
+                              prev === 'alpha_asc' ? 'alpha_desc' : 'alpha_asc'
+                            )
+                          }
+                          title="Ordina alfabeticamente per Cognome e Nome"
+                          className={`inline-flex items-center gap-1 hover:text-zinc-100 transition-colors cursor-pointer ${
+                            sortMode === 'alpha_asc' || sortMode === 'alpha_desc'
+                              ? 'text-amber-300 font-semibold'
+                              : ''
+                          }`}
+                        >
+                          <span>Socio (A-Z)</span>
+                          {sortMode === 'alpha_asc' ? (
+                            <ArrowUp className="w-3 h-3" />
+                          ) : sortMode === 'alpha_desc' ? (
+                            <ArrowDown className="w-3 h-3" />
+                          ) : (
+                            <ArrowUpDown className="w-3 h-3 opacity-50" />
+                          )}
+                        </button>
+
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSortMode((prev) =>
+                                prev === 'prog_asc' ? 'prog_desc' : 'prog_asc'
+                              )
+                            }
+                            title="Ordina per Numero Progressivo"
+                            className={`inline-flex items-center gap-1 hover:text-zinc-100 transition-colors cursor-pointer ${
+                              sortMode === 'prog_asc' || sortMode === 'prog_desc'
+                                ? 'text-amber-300 font-semibold'
+                                : ''
+                            }`}
+                          >
+                            <span>N. Prog</span>
+                            {sortMode === 'prog_asc' ? (
+                              <ArrowUp className="w-3 h-3" />
+                            ) : sortMode === 'prog_desc' ? (
+                              <ArrowDown className="w-3 h-3" />
+                            ) : (
+                              <ArrowUpDown className="w-3 h-3 opacity-50" />
+                            )}
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSortMode((prev) =>
+                              prev === 'date_desc' ? 'date_asc' : 'date_desc'
+                            )
+                          }
+                          title="Ordina per Data validità / registrazione tessera"
+                          className={`inline-flex items-center gap-1 hover:text-zinc-100 transition-colors cursor-pointer ${
+                            sortMode === 'date_desc' || sortMode === 'date_asc'
+                              ? 'text-amber-300 font-semibold'
+                              : ''
+                          }`}
+                        >
+                          <span>Data</span>
+                          {sortMode === 'date_asc' ? (
+                            <ArrowUp className="w-3 h-3" />
+                          ) : sortMode === 'date_desc' ? (
+                            <ArrowDown className="w-3 h-3" />
+                          ) : (
+                            <ArrowUpDown className="w-3 h-3 opacity-50" />
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSortMode((prev) =>
+                              prev === 'expiry_asc' ? 'expiry_desc' : 'expiry_asc'
+                            )
+                          }
+                          title="Ordina per data di scadenza tessera"
+                          className={`inline-flex items-center gap-1 hover:text-zinc-100 transition-colors cursor-pointer ${
+                            sortMode === 'expiry_asc' || sortMode === 'expiry_desc'
+                              ? 'text-amber-300 font-semibold'
+                              : ''
+                          }`}
+                        >
+                          <span>Scadenza</span>
+                          {sortMode === 'expiry_asc' ? (
+                            <ArrowUp className="w-3 h-3" />
+                          ) : sortMode === 'expiry_desc' ? (
+                            <ArrowDown className="w-3 h-3" />
+                          ) : (
+                            <ArrowUpDown className="w-3 h-3 opacity-50" />
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSortMode((prev) =>
+                              prev === 'birth_asc' ? 'birth_desc' : 'birth_asc'
+                            )
+                          }
+                          title="Ordina per data di nascita"
+                          className={`inline-flex items-center gap-1 hover:text-zinc-100 transition-colors cursor-pointer ${
+                            sortMode === 'birth_asc' || sortMode === 'birth_desc'
+                              ? 'text-amber-300 font-semibold'
+                              : ''
+                          }`}
+                        >
+                          <span>Nascita</span>
+                          {sortMode === 'birth_asc' ? (
+                            <ArrowUp className="w-3 h-3" />
+                          ) : sortMode === 'birth_desc' ? (
+                            <ArrowDown className="w-3 h-3" />
+                          ) : (
+                            <ArrowUpDown className="w-3 h-3 opacity-50" />
+                          )}
+                        </button>
+                      </div>
+                    </th>
+                    <th className="py-3 px-2.5 w-[155px] xl:w-[175px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSortMode((prev) =>
+                            prev === 'contacts_asc' ? 'contacts_desc' : 'contacts_asc'
+                          )
+                        }
+                        title="Ordina per Email / Contatto"
+                        className={`inline-flex items-center gap-1 hover:text-zinc-100 transition-colors cursor-pointer ${
+                          sortMode === 'contacts_asc' || sortMode === 'contacts_desc'
+                            ? 'text-amber-300 font-semibold'
+                            : ''
+                        }`}
+                      >
+                        <span>Contatti</span>
+                        {sortMode === 'contacts_asc' ? (
+                          <ArrowUp className="w-3 h-3" />
+                        ) : sortMode === 'contacts_desc' ? (
+                          <ArrowDown className="w-3 h-3" />
+                        ) : (
+                          <ArrowUpDown className="w-3 h-3 opacity-50" />
+                        )}
+                      </button>
+                    </th>
+                    {isAdmin && (
+                      <th className="py-3 px-2.5 w-[178px] xl:w-[192px]">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSortMode((prev) =>
+                              prev === 'status' ? 'default' : 'status'
+                            )
+                          }
+                          title="Ordina per stato tessera e pagamento"
+                          className={`inline-flex items-center gap-1 hover:text-zinc-100 transition-colors cursor-pointer ${
+                            sortMode === 'status' ? 'text-amber-300 font-semibold' : ''
+                          }`}
+                        >
+                          <span>Stato</span>
+                          <ArrowUpDown className="w-3 h-3 opacity-70" />
+                        </button>
+                      </th>
+                    )}
                     <th
                       className={`py-3 pl-1.5 pr-3 text-right ${
-                        isAdmin ? 'w-[395px] xl:w-[425px]' : 'w-[245px]'
+                        isAdmin ? 'w-[375px] xl:w-[410px]' : 'w-[245px]'
                       }`}
                     >
                       Azioni
@@ -2149,35 +2418,60 @@ export function LineupArchivio({
                                 Da incassare
                               </div>
                             )}
-                            <button
-                              type="button"
-                              disabled={togglingTesseraId === s.id}
-                              onClick={() => void handleToggleTesseraFatta(s)}
-                              className={`inline-flex items-center gap-1.5 font-medium transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap ${
-                                s.tesseraFatta
-                                  ? 'text-emerald-400 hover:text-emerald-300'
-                                  : 'text-zinc-400 hover:text-zinc-200'
-                              }`}
-                            >
-                              {togglingTesseraId === s.id ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                              ) : s.tesseraFatta ? (
-                                <CheckSquare className="w-3.5 h-3.5 shrink-0" />
-                              ) : (
-                                <Square className="w-3.5 h-3.5 shrink-0" />
-                              )}
-                              <span>
-                                {s.tesseraFatta ? 'Tessera fatta' : 'Tessera da fare'}
-                              </span>
-                            </button>
                             <div>
                               <button
                                 type="button"
-                                onClick={() => handleOpenAcsiForSocio(s)}
+                                disabled={togglingTesseraId === s.id}
+                                onClick={() => void handleToggleTesseraFatta(s)}
+                                className={`inline-flex items-center gap-1.5 font-medium transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                                  s.tesseraFatta
+                                    ? 'text-emerald-400 hover:text-emerald-300'
+                                    : 'text-zinc-400 hover:text-zinc-200'
+                                }`}
+                              >
+                                {togglingTesseraId === s.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                ) : s.tesseraFatta ? (
+                                  <CheckSquare className="w-3.5 h-3.5 shrink-0" />
+                                ) : (
+                                  <Square className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                                <span>
+                                  {s.tesseraFatta ? 'Tessera fatta' : 'Tessera da fare'}
+                                </span>
+                              </button>
+                            </div>
+                            <div>
+                              <button
+                                type="button"
+                                disabled={togglingAltraAssId === s.id}
+                                onClick={() =>
+                                  void handleToggleTesseraAltraAssociazione(s)
+                                }
+                                className={`inline-flex items-center gap-1.5 font-medium transition-colors cursor-pointer disabled:opacity-50 text-left leading-snug ${
+                                  s.tesseraAltraAssociazione
+                                    ? 'text-sky-400 hover:text-sky-300'
+                                    : 'text-zinc-400 hover:text-zinc-200'
+                                }`}
+                              >
+                                {togglingAltraAssId === s.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                ) : s.tesseraAltraAssociazione ? (
+                                  <CheckSquare className="w-3.5 h-3.5 shrink-0" />
+                                ) : (
+                                  <Square className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                                <span>Tessera altra associazione</span>
+                              </button>
+                            </div>
+                            <div>
+                              <button
+                                type="button"
+                                onClick={() => handleSendSocioToExtension(s)}
                                 className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-400 hover:text-amber-300 transition-colors cursor-pointer whitespace-nowrap"
                               >
                                 <Chrome className="w-3 h-3 shrink-0" />
-                                <span>Invia a Bozza ACSI</span>
+                                <span>Invia all&apos;estensione</span>
                               </button>
                             </div>
                             <div>

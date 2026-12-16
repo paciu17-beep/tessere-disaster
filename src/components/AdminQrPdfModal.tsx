@@ -1,5 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ensureMainThreadPdfWorker,
+  isLegacyWindowsOrBrowser,
+  readFileAsUint8Array,
+} from '../utils/pdfCompat';
+import {
   collection,
   doc,
   getDocs,
@@ -257,19 +262,81 @@ export function AdminQrPdfModal({
     pdfDocRef.current = null;
 
     try {
-      const buffer = await file.arrayBuffer();
-      const docTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
-      pdfLoadingTaskRef.current = docTask;
-      const loadedDoc = await docTask.promise;
+      const rawBytes = await readFileAsUint8Array(file);
+      if (rawBytes.byteLength === 0) {
+        throw new Error('Il file selezionato è vuoto (0 byte).');
+      }
+
+      const openWithCompatWorker = async (bytes: Uint8Array) => {
+        await ensureMainThreadPdfWorker();
+        const compatTask = pdfjsLib.getDocument({
+          data: bytes,
+          useWasm: false,
+          isOffscreenCanvasSupported: false,
+          isImageDecoderSupported: false,
+        });
+        pdfLoadingTaskRef.current = compatTask;
+        return compatTask.promise;
+      };
+
+      let loadedDoc: pdfjsLib.PDFDocumentProxy;
+      if (isLegacyWindowsOrBrowser()) {
+        loadedDoc = await openWithCompatWorker(rawBytes.slice());
+      } else {
+        const primaryTask = pdfjsLib.getDocument({ data: rawBytes.slice() });
+        pdfLoadingTaskRef.current = primaryTask;
+        try {
+          loadedDoc = await primaryTask.promise;
+        } catch (primaryErr) {
+          const isPasswordErr =
+            typeof primaryErr === 'object' &&
+            primaryErr !== null &&
+            'name' in primaryErr &&
+            (primaryErr as { name?: string }).name === 'PasswordException';
+          if (isPasswordErr) {
+            throw primaryErr;
+          }
+          try {
+            await primaryTask.destroy();
+          } catch {
+            // Ignore cleanup error before fallback retry
+          }
+          loadedDoc = await openWithCompatWorker(rawBytes.slice());
+        }
+      }
+
       pdfDocRef.current = loadedDoc;
       setPdfFileName(file.name);
       setNumPages(loadedDoc.numPages);
       setPageNumber(1);
       setPageInput('1');
-    } catch {
-      setPdfError(
-        'Impossibile leggere il file PDF selezionato. Assicurati che sia un PDF valido e non protetto da password.'
-      );
+    } catch (err) {
+      const errName =
+        typeof err === 'object' && err !== null && 'name' in err
+          ? String((err as { name?: unknown }).name || '')
+          : '';
+      const errMsg =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'string'
+          ? err
+          : '';
+
+      if (errName === 'PasswordException') {
+        setPdfError(
+          'Questo PDF è protetto da password. Rimuovi la password dal PDF o usane una copia sbloccata.'
+        );
+      } else if (errName === 'NotReadableError') {
+        setPdfError(
+          'Il browser non riesce a leggere il file PDF dal disco (chiudilo se è aperto in un altro programma o copialo sul Desktop e riprova).'
+        );
+      } else {
+        setPdfError(
+          errMsg
+            ? `Impossibile leggere il file PDF selezionato. Assicurati che sia un PDF valido e non protetto da password. (${errMsg})`
+            : 'Impossibile leggere il file PDF selezionato. Assicurati che sia un PDF valido e non protetto da password.'
+        );
+      }
       setNumPages(0);
       setPdfFileName('');
     } finally {

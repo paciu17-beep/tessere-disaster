@@ -50,6 +50,7 @@ export function esportaSociExcel(soci: Socio[]): void {
         ? 'Attiva'
         : expiry.shortLabel,
       'Tessera Fatta': s.tesseraFatta ? 'SI' : 'NO',
+      'Tessera Altra Associazione': s.tesseraAltraAssociazione ? 'SI' : 'NO',
       'Quota Pagata': s.quotaPagata ? 'SI' : 'NO',
       'Importo (€)':
         typeof s.importoPagato === 'number' ? s.importoPagato : '',
@@ -86,6 +87,7 @@ export function esportaSociExcel(soci: Socio[]): void {
     { wch: 14 }, // Data Scadenza
     { wch: 20 }, // Stato Tessera
     { wch: 13 }, // Tessera Fatta
+    { wch: 22 }, // Tessera Altra Associazione
     { wch: 13 }, // Quota Pagata
     { wch: 12 }, // Importo
     { wch: 15 }, // Data Pagamento

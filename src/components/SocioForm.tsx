@@ -71,6 +71,7 @@ const EMPTY_FORM: SocioFormState = {
   accettoPrivacy: false,
   data_registrazione: '',
   tesseraFatta: false,
+  tesseraAltraAssociazione: false,
   numeroProgressivo: '',
   dataAmmissione: '',
   estremiDelibera: '',
@@ -253,6 +254,7 @@ export function SocioForm({
         accettoPrivacy: Boolean(editingSocio.accettoPrivacy),
         data_registrazione: editingSocio.data_registrazione || '',
         tesseraFatta: Boolean(editingSocio.tesseraFatta),
+        tesseraAltraAssociazione: Boolean(editingSocio.tesseraAltraAssociazione),
         numeroProgressivo:
           typeof editingSocio.numeroProgressivo === 'number'
             ? String(editingSocio.numeroProgressivo)
@@ -323,6 +325,19 @@ export function SocioForm({
       cf: cleanCf || prev.cf,
       email: data.email ? data.email.trim().toLowerCase().slice(0, MAX_EMAIL_LENGTH) : prev.email,
       telefono: data.telefono ? data.telefono.trim().slice(0, MAX_PHONE_LENGTH) : prev.telefono,
+      consenso24:
+        data.consenso24 === 'Presto il consenso' || data.consenso24 === 'Non presto'
+          ? data.consenso24
+          : prev.consenso24,
+      consenso25:
+        data.consenso25 === 'Presto il consenso' || data.consenso25 === 'Non presto'
+          ? data.consenso25
+          : prev.consenso25,
+      autorizzazioneImmagine:
+        data.autorizzazioneImmagine === 'Autorizzo' ||
+        data.autorizzazioneImmagine === 'Non autorizzo'
+          ? data.autorizzazioneImmagine
+          : prev.autorizzazioneImmagine,
     }));
 
     if (cleanCf.length === CF_LENGTH) {
@@ -355,7 +370,16 @@ export function SocioForm({
   useEffect(() => {
     if (!isAdmin) return;
     if (Date.now() < suppressAcsiBroadcastUntilRef.current) return;
-    if (!form.cognome && !form.nome && !form.cf && !form.email && !form.telefono) {
+    if (
+      !form.cognome &&
+      !form.nome &&
+      !form.cf &&
+      !form.email &&
+      !form.telefono &&
+      !form.consenso24 &&
+      !form.consenso25 &&
+      !form.autorizzazioneImmagine
+    ) {
       return;
     }
 
@@ -374,6 +398,9 @@ export function SocioForm({
             dataNascita: birthDateInput || decodedFromCf?.dataNascita || '',
             luogoNascita: birthPlaceInput || decodedFromCf?.luogoNascita || '',
             sesso: genderInput || decodedFromCf?.sesso || '',
+            consenso24: form.consenso24,
+            consenso25: form.consenso25,
+            autorizzazioneImmagine: form.autorizzazioneImmagine,
           } satisfies AcsiSyncMemberData,
         },
         window.location.origin
@@ -388,6 +415,9 @@ export function SocioForm({
     form.cf,
     form.email,
     form.telefono,
+    form.consenso24,
+    form.consenso25,
+    form.autorizzazioneImmagine,
     birthDateInput,
     birthPlaceInput,
     genderInput,
@@ -470,6 +500,7 @@ export function SocioForm({
           ...(isAdmin
             ? {
                 tesseraFatta: form.tesseraFatta,
+                tesseraAltraAssociazione: form.tesseraAltraAssociazione,
                 ...(parsedProg !== undefined
                   ? { numeroProgressivo: parsedProg }
                   : {}),
@@ -1462,22 +1493,46 @@ export function SocioForm({
 
           {editingSocio && isAdmin && (
             <div className="pt-5 border-t border-[#272b36] space-y-5">
-              <label className="inline-flex items-start gap-3 py-1 cursor-pointer text-sm text-zinc-200">
-                <input
-                  type="checkbox"
-                  checked={form.tesseraFatta}
-                  onChange={(e) =>
-                    setForm((f) => ({ ...f, tesseraFatta: e.target.checked }))
-                  }
-                  className="mt-0.5 accent-amber-500 w-4 h-4 shrink-0"
-                />
-                <span>
-                  <span className="font-medium text-zinc-100">Tessera fatta</span>
-                  <span className="block text-xs text-zinc-400 mt-0.5">
-                    Segna la tessera fisica/ACSI come emessa e pronta per il socio.
+              <div className="flex flex-col gap-3">
+                <label className="inline-flex items-start gap-3 py-1 cursor-pointer text-sm text-zinc-200">
+                  <input
+                    type="checkbox"
+                    checked={form.tesseraFatta}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, tesseraFatta: e.target.checked }))
+                    }
+                    className="mt-0.5 accent-amber-500 w-4 h-4 shrink-0"
+                  />
+                  <span>
+                    <span className="font-medium text-zinc-100">Tessera fatta</span>
+                    <span className="block text-xs text-zinc-400 mt-0.5">
+                      Segna la tessera fisica/ACSI come emessa e pronta per il socio.
+                    </span>
                   </span>
-                </span>
-              </label>
+                </label>
+
+                <label className="inline-flex items-start gap-3 py-1 cursor-pointer text-sm text-zinc-200">
+                  <input
+                    type="checkbox"
+                    checked={form.tesseraAltraAssociazione}
+                    onChange={(e) =>
+                      setForm((f) => ({
+                        ...f,
+                        tesseraAltraAssociazione: e.target.checked,
+                      }))
+                    }
+                    className="mt-0.5 accent-sky-500 w-4 h-4 shrink-0"
+                  />
+                  <span>
+                    <span className="font-medium text-zinc-100">
+                      Tessera altra associazione
+                    </span>
+                    <span className="block text-xs text-zinc-400 mt-0.5">
+                      Indica se il socio possiede già una tessera rilasciata da un&apos;altra associazione.
+                    </span>
+                  </span>
+                </label>
+              </div>
 
               <div className="bg-[#0e1015] border border-[#272b36] rounded-lg p-4 space-y-4">
                 <div>
@@ -1713,6 +1768,9 @@ export function SocioForm({
             dataNascita: birthDateInput || decodedFromCf?.dataNascita || '',
             luogoNascita: birthPlaceInput || decodedFromCf?.luogoNascita || '',
             sesso: genderInput || decodedFromCf?.sesso || '',
+            consenso24: form.consenso24,
+            consenso25: form.consenso25,
+            autorizzazioneImmagine: form.autorizzazioneImmagine,
           }}
           onApplyToForm={applyAcsiDataToForm}
           onNotify={onNotify}

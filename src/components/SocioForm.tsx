@@ -147,6 +147,41 @@ export function SocioForm({
   const fieldScopeId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const [fieldEpoch, setFieldEpoch] = useState(0);
   const fieldName = (key: string) => `nohist_${fieldScopeId}_${fieldEpoch}_${key}`;
+  const noSuggestAutoComplete =
+    typeof navigator !== 'undefined' &&
+    /Chrome|Chromium|Edg|CriOS/i.test(navigator.userAgent)
+      ? 'one-time-code'
+      : 'off';
+  const useDesktopReadOnlyGuard =
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(pointer: fine)').matches);
+  const unlockedFieldsRef = useRef<Set<string>>(new Set());
+  const armNoSuggestInput = (key: string) => ({
+    autoComplete: noSuggestAutoComplete,
+    autoCorrect: 'off' as const,
+    spellCheck: false,
+    'aria-autocomplete': 'none' as const,
+    'data-lpignore': 'true',
+    'data-1p-ignore': 'true',
+    'data-form-type': 'other',
+    ref: (el: HTMLInputElement | null) => {
+      if (el && useDesktopReadOnlyGuard && !unlockedFieldsRef.current.has(key)) {
+        el.readOnly = true;
+      }
+    },
+    onMouseDown: (e: React.MouseEvent<HTMLInputElement>) => {
+      unlockedFieldsRef.current.add(key);
+      if (e.currentTarget.readOnly) {
+        e.currentTarget.readOnly = false;
+      }
+    },
+    onFocus: (e: React.FocusEvent<HTMLInputElement>) => {
+      unlockedFieldsRef.current.add(key);
+      if (e.currentTarget.readOnly) {
+        e.currentTarget.readOnly = false;
+      }
+    },
+  });
 
   const linkedGoogleEmail = getLinkedGoogleEmail(user, isAdmin);
   const [form, setForm] = useState<SocioFormState>(() => ({
@@ -338,6 +373,7 @@ export function SocioForm({
       setErrors({});
       setCfTouched(false);
       setSubmitError(null);
+      unlockedFieldsRef.current.clear();
       setFieldEpoch((prev) => prev + 1);
       if (clearSearch) {
         setQuickSearchQuery('');
@@ -562,8 +598,7 @@ export function SocioForm({
     decodedFromCf,
   ]);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async () => {
     if (isSubmitting) return;
     setSubmitError(null);
 
@@ -948,15 +983,17 @@ export function SocioForm({
               <input
                 id={`f_${fieldScopeId}_qs`}
                 name={fieldName('qs')}
-                type="search"
-                autoComplete="one-time-code"
-                autoCorrect="off"
-                spellCheck={false}
-                data-lpignore="true"
-                data-1p-ignore="true"
-                data-form-type="other"
+                type="text"
+                inputMode="search"
+                {...armNoSuggestInput('qs')}
                 value={quickSearchQuery}
-                onFocus={() => void ensureQuickSociLoaded()}
+                onFocus={(e) => {
+                  unlockedFieldsRef.current.add('qs');
+                  if (e.currentTarget.readOnly) {
+                    e.currentTarget.readOnly = false;
+                  }
+                  void ensureQuickSociLoaded();
+                }}
                 onChange={(e) => {
                   setQuickSearchQuery(e.target.value);
                   void ensureQuickSociLoaded();
@@ -1117,7 +1154,7 @@ export function SocioForm({
           </div>
         )}
 
-        <form onSubmit={handleSubmit} noValidate autoComplete="off" className="space-y-5">
+        <div role="form" aria-label="Modulo di tesseramento" className="space-y-5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label
@@ -1130,14 +1167,8 @@ export function SocioForm({
                 id={`f_${fieldScopeId}_1`}
                 name={fieldName('f1')}
                 type="text"
-                autoComplete="one-time-code"
-                aria-autocomplete="none"
-                data-lpignore="true"
-                data-1p-ignore="true"
-                data-form-type="other"
                 autoCapitalize="characters"
-                autoCorrect="off"
-                spellCheck={false}
+                {...armNoSuggestInput('f1')}
                 maxLength={MAX_NAME_LENGTH}
                 value={form.cognome}
                 onChange={(e) => {
@@ -1175,14 +1206,8 @@ export function SocioForm({
                 id={`f_${fieldScopeId}_2`}
                 name={fieldName('f2')}
                 type="text"
-                autoComplete="one-time-code"
-                aria-autocomplete="none"
-                data-lpignore="true"
-                data-1p-ignore="true"
-                data-form-type="other"
                 autoCapitalize="characters"
-                autoCorrect="off"
-                spellCheck={false}
+                {...armNoSuggestInput('f2')}
                 maxLength={MAX_NAME_LENGTH}
                 value={form.nome}
                 onChange={(e) => {
@@ -1233,13 +1258,7 @@ export function SocioForm({
                 type="text"
                 inputMode="text"
                 autoCapitalize="characters"
-                autoComplete="one-time-code"
-                aria-autocomplete="none"
-                data-lpignore="true"
-                data-1p-ignore="true"
-                data-form-type="other"
-                autoCorrect="off"
-                spellCheck={false}
+                {...armNoSuggestInput('f3')}
                 maxLength={24}
                 value={form.cf}
                 onBlur={() => {
@@ -1306,13 +1325,7 @@ export function SocioForm({
                 name={fieldName('f4')}
                 type="text"
                 inputMode="tel"
-                autoComplete="one-time-code"
-                autoCorrect="off"
-                spellCheck={false}
-                aria-autocomplete="none"
-                data-lpignore="true"
-                data-1p-ignore="true"
-                data-form-type="other"
+                {...armNoSuggestInput('f4')}
                 maxLength={MAX_PHONE_LENGTH}
                 value={form.telefono}
                 onChange={(e) => setForm((f) => ({ ...f, telefono: e.target.value }))}
@@ -1341,14 +1354,8 @@ export function SocioForm({
                 name={fieldName('f5')}
                 type="text"
                 inputMode="email"
-                autoComplete="one-time-code"
                 autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                aria-autocomplete="none"
-                data-lpignore="true"
-                data-1p-ignore="true"
-                data-form-type="other"
+                {...armNoSuggestInput('f5')}
                 maxLength={MAX_EMAIL_LENGTH}
                 value={form.email}
                 onChange={(e) => {
@@ -1470,13 +1477,7 @@ export function SocioForm({
                     name={fieldName('f7')}
                     type="text"
                     inputMode="numeric"
-                    autoComplete="one-time-code"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    aria-autocomplete="none"
-                    data-lpignore="true"
-                    data-1p-ignore="true"
-                    data-form-type="other"
+                    {...armNoSuggestInput('f7')}
                     maxLength={10}
                     value={birthDateInput}
                     onChange={(e) => {
@@ -1581,15 +1582,15 @@ export function SocioForm({
                   id={`f_${fieldScopeId}_8`}
                   name={fieldName('f8')}
                   type="text"
-                  autoComplete="one-time-code"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  aria-autocomplete="none"
-                  data-lpignore="true"
-                  data-1p-ignore="true"
-                  data-form-type="other"
+                  {...armNoSuggestInput('f8')}
                   value={birthPlaceInput}
-                  onFocus={() => setShowComuneSuggestions(true)}
+                  onFocus={(e) => {
+                    unlockedFieldsRef.current.add('f8');
+                    if (e.currentTarget.readOnly) {
+                      e.currentTarget.readOnly = false;
+                    }
+                    setShowComuneSuggestions(true);
+                  }}
                   onBlur={() => {
                     setTimeout(() => setShowComuneSuggestions(false), 120);
                   }}
@@ -2077,7 +2078,8 @@ export function SocioForm({
 
           <div className="pt-2">
             <button
-              type="submit"
+              type="button"
+              onClick={() => void handleSubmit()}
               disabled={isSubmitting || !user}
               className="w-full inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-3 bg-amber-500 hover:bg-amber-400 disabled:bg-zinc-700 disabled:text-zinc-400 text-zinc-950 font-semibold text-sm rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed"
             >
@@ -2096,7 +2098,7 @@ export function SocioForm({
               )}
             </button>
           </div>
-        </form>
+        </div>
       </section>
 
       {acsiSyncModalOpen && (

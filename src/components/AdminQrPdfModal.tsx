@@ -85,6 +85,19 @@ interface ExtractedQrPreview {
 }
 
 const MAX_QR_DATA_URL_LENGTH = 195_000;
+const QR_BINARIZE_THRESHOLDS = [150, 185, 115];
+
+function getReadbackContext2d(
+  canvas: HTMLCanvasElement
+): CanvasRenderingContext2D | null {
+  try {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (ctx) return ctx;
+  } catch {
+    // Fallback for browsers rejecting context attributes
+  }
+  return canvas.getContext('2d');
+}
 
 function fitDataUrlWithinLimit(canvas: HTMLCanvasElement): string {
   const pngUrl = canvas.toDataURL('image/png');
@@ -95,7 +108,7 @@ function fitDataUrlWithinLimit(canvas: HTMLCanvasElement): string {
   const smallCanvas = document.createElement('canvas');
   smallCanvas.width = 220;
   smallCanvas.height = 220;
-  const sCtx = smallCanvas.getContext('2d');
+  const sCtx = getReadbackContext2d(smallCanvas);
   if (sCtx) {
     sCtx.fillStyle = '#ffffff';
     sCtx.fillRect(0, 0, 220, 220);
@@ -110,37 +123,184 @@ function fitDataUrlWithinLimit(canvas: HTMLCanvasElement): string {
   return canvas.toDataURL('image/jpeg', 0.9);
 }
 
+type QrScanHit = ReturnType<typeof jsQR>;
+
+function scanImageDataForQr(imgData: ImageData): QrScanHit {
+  const { data, width, height } = imgData;
+  if (width === 0 || height === 0) return null;
+
+  const direct = jsQR(data, width, height, {
+    inversionAttempts: 'attemptBoth',
+  });
+  if (direct?.data) {
+    return direct;
+  }
+
+  const binarized = new Uint8ClampedArray(data.length);
+  for (const threshold of QR_BINARIZE_THRESHOLDS) {
+    for (let i = 0; i < data.length; i += 4) {
+      const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      const v = lum < threshold ? 0 : 255;
+      binarized[i] = v;
+      binarized[i + 1] = v;
+      binarized[i + 2] = v;
+      binarized[i + 3] = 255;
+    }
+    const passHit = jsQR(binarized, width, height, {
+      inversionAttempts: 'attemptBoth',
+    });
+    if (passHit?.data) {
+      return passHit;
+    }
+  }
+
+  return null;
+}
+
 function tryDecodeQrFromCanvas(canvas: HTMLCanvasElement): string | null {
-  const ctx = canvas.getContext('2d');
+  const ctx = getReadbackContext2d(canvas);
   if (!ctx) return null;
   const { width, height } = canvas;
   if (width === 0 || height === 0) return null;
 
   const imgData = ctx.getImageData(0, 0, width, height);
-  const direct = jsQR(imgData.data, width, height, {
-    inversionAttempts: 'attemptBoth',
-  });
+  const direct = scanImageDataForQr(imgData);
   if (direct?.data) {
     return direct.data;
   }
 
-  // Fallback high-contrast binarized pass for faded/anti-aliased PDF scans
-  const binarized = new Uint8ClampedArray(imgData.data.length);
-  for (let i = 0; i < imgData.data.length; i += 4) {
-    const lum =
-      0.299 * imgData.data[i] +
-      0.587 * imgData.data[i + 1] +
-      0.114 * imgData.data[i + 2];
-    const v = lum < 145 ? 0 : 255;
-    binarized[i] = v;
-    binarized[i + 1] = v;
-    binarized[i + 2] = v;
-    binarized[i + 3] = 255;
+  // Upscale small selections with crisp nearest-neighbor scaling
+  if (Math.max(width, height) < 320) {
+    const upCanvas = document.createElement('canvas');
+    upCanvas.width = width * 2;
+    upCanvas.height = height * 2;
+    const upCtx = getReadbackContext2d(upCanvas);
+    if (upCtx) {
+      upCtx.imageSmoothingEnabled = false;
+      upCtx.fillStyle = '#ffffff';
+      upCtx.fillRect(0, 0, upCanvas.width, upCanvas.height);
+      upCtx.drawImage(canvas, 0, 0, upCanvas.width, upCanvas.height);
+      const upImgData = upCtx.getImageData(0, 0, upCanvas.width, upCanvas.height);
+      const upHit = scanImageDataForQr(upImgData);
+      upCanvas.width = 0;
+      upCanvas.height = 0;
+      if (upHit?.data) {
+        return upHit.data;
+      }
+    }
   }
-  const highContrast = jsQR(binarized, width, height, {
-    inversionAttempts: 'attemptBoth',
-  });
-  return highContrast?.data ?? null;
+
+  return null;
+}
+
+function normalizedRectFromQrLocation(
+  location: NonNullable<QrScanHit>['location'],
+  offsetX: number,
+  offsetY: number,
+  totalWidth: number,
+  totalHeight: number
+): NormalizedRect {
+  const pts = [
+    location.topLeftCorner,
+    location.topRightCorner,
+    location.bottomLeftCorner,
+    location.bottomRightCorner,
+  ];
+  const minX = Math.min(...pts.map((p) => p.x)) + offsetX;
+  const maxX = Math.max(...pts.map((p) => p.x)) + offsetX;
+  const minY = Math.min(...pts.map((p) => p.y)) + offsetY;
+  const maxY = Math.max(...pts.map((p) => p.y)) + offsetY;
+
+  const padX = Math.max(10, (maxX - minX) * 0.14);
+  const padY = Math.max(10, (maxY - minY) * 0.14);
+
+  const x = Math.max(0, (minX - padX) / totalWidth);
+  const y = Math.max(0, (minY - padY) / totalHeight);
+  const right = Math.min(1, (maxX + padX) / totalWidth);
+  const bottom = Math.min(1, (maxY + padY) / totalHeight);
+
+  return {
+    x,
+    y,
+    w: Math.max(0.02, right - x),
+    h: Math.max(0.02, bottom - y),
+  };
+}
+
+function findQrOnCanvasWithTiles(
+  sourceCanvas: HTMLCanvasElement
+): { data: string; rect: NormalizedRect } | null {
+  const srcCtx = getReadbackContext2d(sourceCanvas);
+  if (!srcCtx) return null;
+  const { width, height } = sourceCanvas;
+  if (width < 20 || height < 20) return null;
+
+  // 1. Full-canvas multi-threshold scan
+  const fullImg = srcCtx.getImageData(0, 0, width, height);
+  const fullHit = scanImageDataForQr(fullImg);
+  if (fullHit?.data) {
+    return {
+      data: fullHit.data,
+      rect: normalizedRectFromQrLocation(fullHit.location, 0, 0, width, height),
+    };
+  }
+
+  // 2. Overlapping sub-region scans isolate small QRs from surrounding text/barcodes
+  const tileRegions: Array<{ rx: number; ry: number; rw: number; rh: number }> = [
+    // Center crop
+    { rx: 0.22, ry: 0.22, rw: 0.56, rh: 0.56 },
+  ];
+  // 2x2 overlapping quadrants
+  for (const ry of [0, 0.38]) {
+    for (const rx of [0, 0.38]) {
+      tileRegions.push({ rx, ry, rw: 0.62, rh: 0.62 });
+    }
+  }
+  // 3x3 overlapping tiles
+  for (const ry of [0, 0.27, 0.54]) {
+    for (const rx of [0, 0.27, 0.54]) {
+      tileRegions.push({ rx, ry, rw: 0.46, rh: 0.46 });
+    }
+  }
+
+  const tileCanvas = document.createElement('canvas');
+  const tileCtx = getReadbackContext2d(tileCanvas);
+  if (!tileCtx) return null;
+
+  try {
+    for (const region of tileRegions) {
+      const sx = Math.max(0, Math.floor(region.rx * width));
+      const sy = Math.max(0, Math.floor(region.ry * height));
+      const sw = Math.min(width - sx, Math.ceil(region.rw * width));
+      const sh = Math.min(height - sy, Math.ceil(region.rh * height));
+      if (sw < 32 || sh < 32) continue;
+
+      if (tileCanvas.width !== sw || tileCanvas.height !== sh) {
+        tileCanvas.width = sw;
+        tileCanvas.height = sh;
+      }
+      tileCtx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+      const tileImg = tileCtx.getImageData(0, 0, sw, sh);
+      const tileHit = scanImageDataForQr(tileImg);
+      if (tileHit?.data) {
+        return {
+          data: tileHit.data,
+          rect: normalizedRectFromQrLocation(
+            tileHit.location,
+            sx,
+            sy,
+            width,
+            height
+          ),
+        };
+      }
+    }
+  } finally {
+    tileCanvas.width = 0;
+    tileCanvas.height = 0;
+  }
+
+  return null;
 }
 
 export function AdminQrPdfModal({
@@ -160,6 +320,8 @@ export function AdminQrPdfModal({
   );
   const renderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
   const progEditedRef = useRef<boolean>(false);
+  const detectEpochRef = useRef<number>(0);
+  const manualSelectionRef = useRef<boolean>(false);
 
   const hasExistingProgressivo =
     typeof socio.numeroProgressivo === 'number' &&
@@ -173,6 +335,7 @@ export function AdminQrPdfModal({
   const [zoom, setZoom] = useState<number>(1);
   const [loadingPdf, setLoadingPdf] = useState<boolean>(false);
   const [renderingPage, setRenderingPage] = useState<boolean>(false);
+  const [detectingQr, setDetectingQr] = useState<boolean>(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
 
   const [selection, setSelection] = useState<NormalizedRect | null>(null);
@@ -241,8 +404,11 @@ export function AdminQrPdfModal({
   }, [hasExistingProgressivo, suggestedProgressivo]);
 
   const loadPdfFromFile = useCallback(async (file: File) => {
+    detectEpochRef.current += 1;
+    manualSelectionRef.current = false;
     setPdfError(null);
     setLoadingPdf(true);
+    setDetectingQr(false);
     setSelection(null);
     setPreview(null);
 
@@ -272,6 +438,8 @@ export function AdminQrPdfModal({
         const compatTask = pdfjsLib.getDocument({
           data: bytes,
           useWasm: false,
+          enableHWA: false,
+          disableWorkerRendering: true,
           isOffscreenCanvasSupported: false,
           isImageDecoderSupported: false,
         });
@@ -362,6 +530,271 @@ export function AdminQrPdfModal({
     };
   }, [cachedPdfFile, loadPdfFromFile]);
 
+  const extractSelectionFromCanvas = useCallback(
+    async (
+      rect: NormalizedRect,
+      sourceCanvasOverride?: HTMLCanvasElement,
+      preDecodedText?: string
+    ) => {
+      const canvas = sourceCanvasOverride || pageCanvasRef.current;
+      if (!canvas) return;
+
+      const sx = Math.max(0, Math.floor(rect.x * canvas.width));
+      const sy = Math.max(0, Math.floor(rect.y * canvas.height));
+      const sw = Math.min(canvas.width - sx, Math.ceil(rect.w * canvas.width));
+      const sh = Math.min(canvas.height - sy, Math.ceil(rect.h * canvas.height));
+
+      if (sw < 12 || sh < 12) return;
+
+      // Create padded square crop canvas (280x280 with 12px white margin)
+      const targetSize = 280;
+      const innerSize = 256;
+      const cropCanvas = document.createElement('canvas');
+      cropCanvas.width = targetSize;
+      cropCanvas.height = targetSize;
+      const ctx = getReadbackContext2d(cropCanvas);
+      if (!ctx) return;
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, targetSize, targetSize);
+
+      const fitScale = Math.min(innerSize / sw, innerSize / sh);
+      const drawW = sw * fitScale;
+      const drawH = sh * fitScale;
+      const offsetX = (targetSize - drawW) / 2;
+      const offsetY = (targetSize - drawH) / 2;
+      ctx.drawImage(canvas, sx, sy, sw, sh, offsetX, offsetY, drawW, drawH);
+
+      // Also decode directly from native crop resolution for maximum accuracy
+      let decoded = preDecodedText || null;
+      if (!decoded) {
+        const rawCropCanvas = document.createElement('canvas');
+        rawCropCanvas.width = sw;
+        rawCropCanvas.height = sh;
+        const rawCtx = getReadbackContext2d(rawCropCanvas);
+        if (rawCtx) {
+          rawCtx.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+        }
+
+        decoded =
+          tryDecodeQrFromCanvas(rawCropCanvas) ||
+          tryDecodeQrFromCanvas(cropCanvas);
+        rawCropCanvas.width = 0;
+        rawCropCanvas.height = 0;
+      }
+
+      // If manual drag on display canvas missed a tiny QR, try a crisp offscreen PDF crop
+      if (!decoded && !sourceCanvasOverride && pdfDocRef.current) {
+        try {
+          const page = await pdfDocRef.current.getPage(pageNumber);
+          const baseViewport = page.getViewport({ scale: 1 });
+          const hiScale = Math.min(
+            4.0,
+            Math.max(
+              2.6,
+              2400 / Math.max(1, Math.max(baseViewport.width, baseViewport.height))
+            )
+          );
+          const hiViewport = page.getViewport({ scale: hiScale });
+          const hiCanvas = document.createElement('canvas');
+          hiCanvas.width = Math.floor(hiViewport.width);
+          hiCanvas.height = Math.floor(hiViewport.height);
+          const hiCtx = getReadbackContext2d(hiCanvas);
+          if (hiCtx) {
+            hiCtx.fillStyle = '#ffffff';
+            hiCtx.fillRect(0, 0, hiCanvas.width, hiCanvas.height);
+            await page.render({
+              canvasContext: hiCtx,
+              canvas: hiCanvas,
+              viewport: hiViewport,
+            }).promise;
+
+            const hsx = Math.max(0, Math.floor(rect.x * hiCanvas.width));
+            const hsy = Math.max(0, Math.floor(rect.y * hiCanvas.height));
+            const hsw = Math.min(
+              hiCanvas.width - hsx,
+              Math.ceil(rect.w * hiCanvas.width)
+            );
+            const hsh = Math.min(
+              hiCanvas.height - hsy,
+              Math.ceil(rect.h * hiCanvas.height)
+            );
+            if (hsw >= 16 && hsh >= 16) {
+              const hiCrop = document.createElement('canvas');
+              hiCrop.width = hsw;
+              hiCrop.height = hsh;
+              const hiCropCtx = getReadbackContext2d(hiCrop);
+              if (hiCropCtx) {
+                hiCropCtx.drawImage(
+                  hiCanvas,
+                  hsx,
+                  hsy,
+                  hsw,
+                  hsh,
+                  0,
+                  0,
+                  hsw,
+                  hsh
+                );
+                decoded = tryDecodeQrFromCanvas(hiCrop);
+              }
+              hiCrop.width = 0;
+              hiCrop.height = 0;
+            }
+          }
+          hiCanvas.width = 0;
+          hiCanvas.height = 0;
+        } catch {
+          // Ignore fallback hi-res crop error
+        }
+      }
+
+      const croppedDataUrl = fitDataUrlWithinLimit(cropCanvas);
+      cropCanvas.width = 0;
+      cropCanvas.height = 0;
+
+      let regeneratedDataUrl: string | null = null;
+      if (decoded) {
+        try {
+          regeneratedDataUrl = await QRCode.toDataURL(decoded, {
+            width: 280,
+            margin: 1,
+            errorCorrectionLevel: 'M',
+            color: { dark: '#09090b', light: '#ffffff' },
+          });
+        } catch {
+          regeneratedDataUrl = null;
+        }
+      }
+
+      const cleanDecoded = (decoded || '').trim();
+      if (
+        cleanDecoded &&
+        /^[A-Za-z0-9/._-]{3,30}$/.test(cleanDecoded) &&
+        !cleanDecoded.toLowerCase().startsWith('http')
+      ) {
+        setNumeroTesseraInput((prev) =>
+          prev.trim() ? prev : cleanDecoded.slice(0, 30)
+        );
+      }
+
+      setPreview({
+        croppedDataUrl,
+        regeneratedDataUrl,
+        decodedText: decoded || '',
+        useRegenerated: Boolean(regeneratedDataUrl),
+      });
+    },
+    [pageNumber]
+  );
+
+  const detectQrOnPage = useCallback(
+    async ({
+      silentIfNotFound,
+      expectedEpoch,
+    }: {
+      silentIfNotFound: boolean;
+      expectedEpoch: number;
+    }) => {
+      const displayCanvas = pageCanvasRef.current;
+      if (!displayCanvas || displayCanvas.width === 0 || displayCanvas.height === 0) {
+        return;
+      }
+
+      setDetectingQr(true);
+      if (!silentIfNotFound) {
+        setPdfError(null);
+      }
+
+      try {
+        // Yield briefly so the UI renders the page/spinner smoothly on older PCs
+        await new Promise<void>((resolve) => {
+          window.setTimeout(resolve, 16);
+        });
+        if (detectEpochRef.current !== expectedEpoch) return;
+
+        const displayMatch = findQrOnCanvasWithTiles(displayCanvas);
+        if (displayMatch) {
+          if (detectEpochRef.current !== expectedEpoch) return;
+          setSelection(displayMatch.rect);
+          await extractSelectionFromCanvas(
+            displayMatch.rect,
+            displayCanvas,
+            displayMatch.data
+          );
+          return;
+        }
+
+        // High-DPI offscreen PDF render for small/dense QR codes (e.g. ACSI A4 sheets)
+        const pdfDoc = pdfDocRef.current;
+        if (pdfDoc && pageNumber >= 1 && pageNumber <= numPages) {
+          const page = await pdfDoc.getPage(pageNumber);
+          if (detectEpochRef.current !== expectedEpoch) return;
+
+          const baseViewport = page.getViewport({ scale: 1 });
+          const hiResScale = Math.min(
+            4.0,
+            Math.max(
+              2.6,
+              2400 / Math.max(1, Math.max(baseViewport.width, baseViewport.height))
+            )
+          );
+          const hiViewport = page.getViewport({ scale: hiResScale });
+          const hiCanvas = document.createElement('canvas');
+          hiCanvas.width = Math.floor(hiViewport.width);
+          hiCanvas.height = Math.floor(hiViewport.height);
+          const hiCtx = getReadbackContext2d(hiCanvas);
+
+          try {
+            if (hiCtx) {
+              hiCtx.fillStyle = '#ffffff';
+              hiCtx.fillRect(0, 0, hiCanvas.width, hiCanvas.height);
+              await page.render({
+                canvasContext: hiCtx,
+                canvas: hiCanvas,
+                viewport: hiViewport,
+              }).promise;
+
+              if (detectEpochRef.current !== expectedEpoch) return;
+
+              const hiMatch = findQrOnCanvasWithTiles(hiCanvas);
+              if (hiMatch) {
+                if (detectEpochRef.current !== expectedEpoch) return;
+                setSelection(hiMatch.rect);
+                await extractSelectionFromCanvas(
+                  hiMatch.rect,
+                  hiCanvas,
+                  hiMatch.data
+                );
+                return;
+              }
+            }
+          } finally {
+            hiCanvas.width = 0;
+            hiCanvas.height = 0;
+          }
+        }
+
+        if (detectEpochRef.current === expectedEpoch && !silentIfNotFound) {
+          setPdfError(
+            'Nessun QR Code rilevato automaticamente su questa pagina. Trascina un riquadro direttamente intorno al QR Code desiderato.'
+          );
+        }
+      } catch {
+        if (detectEpochRef.current === expectedEpoch && !silentIfNotFound) {
+          setPdfError(
+            'Impossibile completare il rilevamento automatico su questa pagina. Trascina un riquadro direttamente intorno al QR Code desiderato.'
+          );
+        }
+      } finally {
+        if (detectEpochRef.current === expectedEpoch) {
+          setDetectingQr(false);
+        }
+      }
+    },
+    [extractSelectionFromCanvas, numPages, pageNumber]
+  );
+
   const renderCurrentPage = useCallback(async () => {
     const pdfDoc = pdfDocRef.current;
     const canvas = pageCanvasRef.current;
@@ -373,8 +806,11 @@ export function AdminQrPdfModal({
       // Ignore
     }
 
+    const renderEpoch = ++detectEpochRef.current;
     setRenderingPage(true);
     setPdfError(null);
+    let renderedCleanly = false;
+
     try {
       const page = await pdfDoc.getPage(pageNumber);
       const baseViewport = page.getViewport({ scale: 1 });
@@ -385,7 +821,7 @@ export function AdminQrPdfModal({
       canvas.width = Math.floor(viewport.width);
       canvas.height = Math.floor(viewport.height);
 
-      const ctx = canvas.getContext('2d');
+      const ctx = getReadbackContext2d(canvas);
       if (!ctx) return;
 
       ctx.fillStyle = '#ffffff';
@@ -398,6 +834,7 @@ export function AdminQrPdfModal({
       });
       renderTaskRef.current = task;
       await task.promise;
+      renderedCleanly = true;
     } catch (err) {
       if (
         typeof err === 'object' &&
@@ -411,7 +848,18 @@ export function AdminQrPdfModal({
     } finally {
       setRenderingPage(false);
     }
-  }, [numPages, pageNumber, zoom]);
+
+    if (
+      renderedCleanly &&
+      !manualSelectionRef.current &&
+      detectEpochRef.current === renderEpoch
+    ) {
+      void detectQrOnPage({
+        silentIfNotFound: true,
+        expectedEpoch: renderEpoch,
+      });
+    }
+  }, [detectQrOnPage, numPages, pageNumber, zoom]);
 
   useEffect(() => {
     if (numPages > 0) {
@@ -419,128 +867,13 @@ export function AdminQrPdfModal({
     }
   }, [numPages, renderCurrentPage]);
 
-  const extractSelectionFromCanvas = useCallback(async (rect: NormalizedRect) => {
-    const canvas = pageCanvasRef.current;
-    if (!canvas) return;
-
-    const sx = Math.max(0, Math.floor(rect.x * canvas.width));
-    const sy = Math.max(0, Math.floor(rect.y * canvas.height));
-    const sw = Math.min(canvas.width - sx, Math.ceil(rect.w * canvas.width));
-    const sh = Math.min(canvas.height - sy, Math.ceil(rect.h * canvas.height));
-
-    if (sw < 12 || sh < 12) return;
-
-    // Create padded square crop canvas (280x280 with 12px white margin)
-    const targetSize = 280;
-    const innerSize = 256;
-    const cropCanvas = document.createElement('canvas');
-    cropCanvas.width = targetSize;
-    cropCanvas.height = targetSize;
-    const ctx = cropCanvas.getContext('2d');
-    if (!ctx) return;
-
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, targetSize, targetSize);
-
-    const fitScale = Math.min(innerSize / sw, innerSize / sh);
-    const drawW = sw * fitScale;
-    const drawH = sh * fitScale;
-    const offsetX = (targetSize - drawW) / 2;
-    const offsetY = (targetSize - drawH) / 2;
-    ctx.drawImage(canvas, sx, sy, sw, sh, offsetX, offsetY, drawW, drawH);
-
-    // Also decode directly from native crop resolution for maximum accuracy
-    const rawCropCanvas = document.createElement('canvas');
-    rawCropCanvas.width = sw;
-    rawCropCanvas.height = sh;
-    const rawCtx = rawCropCanvas.getContext('2d');
-    if (rawCtx) {
-      rawCtx.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
-    }
-
-    const decoded =
-      tryDecodeQrFromCanvas(rawCropCanvas) || tryDecodeQrFromCanvas(cropCanvas);
-
-    const croppedDataUrl = fitDataUrlWithinLimit(cropCanvas);
-    let regeneratedDataUrl: string | null = null;
-    if (decoded) {
-      try {
-        regeneratedDataUrl = await QRCode.toDataURL(decoded, {
-          width: 280,
-          margin: 1,
-          errorCorrectionLevel: 'M',
-          color: { dark: '#09090b', light: '#ffffff' },
-        });
-      } catch {
-        regeneratedDataUrl = null;
-      }
-    }
-
-    const cleanDecoded = (decoded || '').trim();
-    if (
-      cleanDecoded &&
-      /^[A-Za-z0-9/._-]{3,30}$/.test(cleanDecoded) &&
-      !cleanDecoded.toLowerCase().startsWith('http')
-    ) {
-      setNumeroTesseraInput((prev) =>
-        prev.trim() ? prev : cleanDecoded.slice(0, 30)
-      );
-    }
-
-    setPreview({
-      croppedDataUrl,
-      regeneratedDataUrl,
-      decodedText: decoded || '',
-      useRegenerated: Boolean(regeneratedDataUrl),
-    });
-  }, []);
-
   const handleAutoDetectOnPage = async () => {
-    const canvas = pageCanvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    setPdfError(null);
-    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    const found = jsQR(imgData.data, canvas.width, canvas.height, {
-      inversionAttempts: 'attemptBoth',
+    manualSelectionRef.current = false;
+    const epoch = ++detectEpochRef.current;
+    await detectQrOnPage({
+      silentIfNotFound: false,
+      expectedEpoch: epoch,
     });
-
-    if (!found) {
-      setPdfError(
-        'Nessun QR Code rilevato automaticamente su questa pagina. Trascina un riquadro direttamente intorno al QR Code desiderato.'
-      );
-      return;
-    }
-
-    const pts = [
-      found.location.topLeftCorner,
-      found.location.topRightCorner,
-      found.location.bottomLeftCorner,
-      found.location.bottomRightCorner,
-    ];
-    const minX = Math.min(...pts.map((p) => p.x));
-    const maxX = Math.max(...pts.map((p) => p.x));
-    const minY = Math.min(...pts.map((p) => p.y));
-    const maxY = Math.max(...pts.map((p) => p.y));
-
-    const padX = Math.max(12, (maxX - minX) * 0.12);
-    const padY = Math.max(12, (maxY - minY) * 0.12);
-
-    const x = Math.max(0, (minX - padX) / canvas.width);
-    const y = Math.max(0, (minY - padY) / canvas.height);
-    const right = Math.min(1, (maxX + padX) / canvas.width);
-    const bottom = Math.min(1, (maxY + padY) / canvas.height);
-
-    const rect: NormalizedRect = {
-      x,
-      y,
-      w: Math.max(0.02, right - x),
-      h: Math.max(0.02, bottom - y),
-    };
-    setSelection(rect);
-    await extractSelectionFromCanvas(rect);
   };
 
   const getRelativePoint = (
@@ -558,6 +891,9 @@ export function AdminQrPdfModal({
     if (renderingPage || loadingPdf) return;
     const pt = getRelativePoint(e);
     if (!pt) return;
+    detectEpochRef.current += 1;
+    manualSelectionRef.current = true;
+    setDetectingQr(false);
     e.currentTarget.setPointerCapture(e.pointerId);
     setDragOrigin(pt);
     setSelection({ x: pt.x, y: pt.y, w: 0, h: 0 });
@@ -615,9 +951,13 @@ export function AdminQrPdfModal({
   const goToPage = (targetPage: number) => {
     if (numPages <= 0) return;
     const clamped = Math.min(numPages, Math.max(1, targetPage));
+    detectEpochRef.current += 1;
+    manualSelectionRef.current = false;
+    setDetectingQr(false);
     setPageNumber(clamped);
     setPageInput(String(clamped));
     setSelection(null);
+    setPreview(null);
   };
 
   const handlePdfInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -936,12 +1276,16 @@ export function AdminQrPdfModal({
 
                 <button
                   type="button"
-                  disabled={renderingPage}
+                  disabled={renderingPage || detectingQr}
                   onClick={() => void handleAutoDetectOnPage()}
-                  className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-[#2d3240] text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-60 text-zinc-100 border border-[#2d3240] text-xs font-medium rounded-md transition-colors cursor-pointer disabled:cursor-wait whitespace-nowrap"
                 >
-                  <ScanSearch className="w-3.5 h-3.5 text-amber-400" />
-                  Rileva QR
+                  {detectingQr ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                  ) : (
+                    <ScanSearch className="w-3.5 h-3.5 text-amber-400" />
+                  )}
+                  {detectingQr ? 'Ricerca QR...' : 'Rileva QR'}
                 </button>
               </div>
             )}
@@ -982,10 +1326,10 @@ export function AdminQrPdfModal({
                     <Crop className="w-3.5 h-3.5 text-amber-400" />
                     Trascina un riquadro sopra il QR Code nella pagina selezionata
                   </span>
-                  {renderingPage && (
+                  {(renderingPage || detectingQr) && (
                     <span className="inline-flex items-center gap-1 text-amber-400">
                       <Loader2 className="w-3 h-3 animate-spin" />
-                      Rendering...
+                      {renderingPage ? 'Rendering...' : 'Ricerca QR...'}
                     </span>
                   )}
                 </div>
@@ -1068,10 +1412,21 @@ export function AdminQrPdfModal({
                   </div>
                 ) : (
                   <div className="py-10 text-center space-y-2 text-xs text-zinc-500">
-                    <QrCode className="w-8 h-8 mx-auto text-zinc-600" />
-                    <p>
-                      Nessuna selezione ancora effettuata su questa pagina.
-                    </p>
+                    {detectingQr ? (
+                      <>
+                        <Loader2 className="w-7 h-7 mx-auto animate-spin text-amber-400" />
+                        <p className="text-zinc-300">
+                          Ricerca automatica del QR Code in corso...
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <QrCode className="w-8 h-8 mx-auto text-zinc-600" />
+                        <p>
+                          Nessuna selezione ancora effettuata su questa pagina.
+                        </p>
+                      </>
+                    )}
                   </div>
                 )}
               </div>

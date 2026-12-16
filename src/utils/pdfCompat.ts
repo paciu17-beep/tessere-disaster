@@ -289,6 +289,20 @@ export function installPdfCompat(): void {
     );
   }
 
+  if (typeof Map !== 'undefined' && !('getOrInsert' in Map.prototype)) {
+    defineNonEnumerable(
+      Map.prototype,
+      'getOrInsert',
+      function <K, V>(this: Map<K, V>, key: K, defaultValue: V): V {
+        if (this.has(key)) {
+          return this.get(key) as V;
+        }
+        this.set(key, defaultValue);
+        return defaultValue;
+      }
+    );
+  }
+
   if (
     typeof Map !== 'undefined' &&
     !('getOrInsertComputed' in Map.prototype)
@@ -311,6 +325,16 @@ export function installPdfCompat(): void {
     );
   }
 
+  if (typeof Math !== 'undefined' && !('sumPrecise' in Math)) {
+    defineNonEnumerable(Math, 'sumPrecise', function (items: Iterable<number>): number {
+      let sum = 0;
+      for (const value of items) {
+        sum += Number(value);
+      }
+      return sum;
+    });
+  }
+
   if (typeof globalThis.structuredClone !== 'function') {
     defineNonEnumerable(globalThis, 'structuredClone', function <T>(val: T): T {
       return cloneValue(val) as T;
@@ -324,7 +348,7 @@ installPdfCompat();
 export function isLegacyWindowsOrBrowser(): boolean {
   if (typeof navigator === 'undefined') return false;
   const ua = navigator.userAgent || '';
-  // Windows 7 is "Windows NT 6.1" (8/8.1 are 6.2/6.3)
+  // Windows 7 is "Windows NT 6.1" (Vista/8/8.1 are 6.0/6.2/6.3)
   if (/Windows NT 6\.[0123]/i.test(ua)) {
     return true;
   }
@@ -332,6 +356,13 @@ export function isLegacyWindowsOrBrowser(): boolean {
   if (chromeMatch) {
     const major = Number(chromeMatch[1]);
     if (Number.isFinite(major) && major > 0 && major < 120) {
+      return true;
+    }
+  }
+  const firefoxMatch = ua.match(/Firefox\/(\d+)/);
+  if (firefoxMatch) {
+    const major = Number(firefoxMatch[1]);
+    if (Number.isFinite(major) && major > 0 && major < 126) {
       return true;
     }
   }

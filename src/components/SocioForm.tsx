@@ -946,10 +946,12 @@ export function SocioForm({
             <div className="relative">
               <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
-                id="admin-quick-search"
-                name={fieldName('quicksearch')}
+                id={`f_${fieldScopeId}_qs`}
+                name={fieldName('qs')}
                 type="search"
-                autoComplete="off"
+                autoComplete="one-time-code"
+                autoCorrect="off"
+                spellCheck={false}
                 data-lpignore="true"
                 data-1p-ignore="true"
                 data-form-type="other"
@@ -1119,16 +1121,16 @@ export function SocioForm({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label
-                htmlFor="cognome"
+                htmlFor={`f_${fieldScopeId}_1`}
                 className="block text-xs font-medium text-zinc-300 mb-1.5"
               >
                 Cognome *
               </label>
               <input
-                id="cognome"
-                name={fieldName('cognome')}
+                id={`f_${fieldScopeId}_1`}
+                name={fieldName('f1')}
                 type="text"
-                autoComplete="off"
+                autoComplete="one-time-code"
                 aria-autocomplete="none"
                 data-lpignore="true"
                 data-1p-ignore="true"
@@ -1164,16 +1166,16 @@ export function SocioForm({
 
             <div>
               <label
-                htmlFor="nome"
+                htmlFor={`f_${fieldScopeId}_2`}
                 className="block text-xs font-medium text-zinc-300 mb-1.5"
               >
                 Nome *
               </label>
               <input
-                id="nome"
-                name={fieldName('nome')}
+                id={`f_${fieldScopeId}_2`}
+                name={fieldName('f2')}
                 type="text"
-                autoComplete="off"
+                autoComplete="one-time-code"
                 aria-autocomplete="none"
                 data-lpignore="true"
                 data-1p-ignore="true"
@@ -1212,7 +1214,7 @@ export function SocioForm({
             <div>
               <div className="flex items-center justify-between mb-1.5">
                 <label
-                  htmlFor="cf"
+                  htmlFor={`f_${fieldScopeId}_3`}
                   className="block text-xs font-medium text-zinc-300"
                 >
                   Codice Fiscale *
@@ -1226,12 +1228,12 @@ export function SocioForm({
                 </span>
               </div>
               <input
-                id="cf"
-                name={fieldName('cf')}
+                id={`f_${fieldScopeId}_3`}
+                name={fieldName('f3')}
                 type="text"
                 inputMode="text"
                 autoCapitalize="characters"
-                autoComplete="off"
+                autoComplete="one-time-code"
                 aria-autocomplete="none"
                 data-lpignore="true"
                 data-1p-ignore="true"
@@ -1294,16 +1296,19 @@ export function SocioForm({
 
             <div>
               <label
-                htmlFor="telefono"
+                htmlFor={`f_${fieldScopeId}_4`}
                 className="block text-xs font-medium text-zinc-300 mb-1.5"
               >
                 Cellulare (+39) *
               </label>
               <input
-                id="telefono"
-                name={fieldName('telefono')}
-                type="tel"
-                autoComplete="off"
+                id={`f_${fieldScopeId}_4`}
+                name={fieldName('f4')}
+                type="text"
+                inputMode="tel"
+                autoComplete="one-time-code"
+                autoCorrect="off"
+                spellCheck={false}
                 aria-autocomplete="none"
                 data-lpignore="true"
                 data-1p-ignore="true"
@@ -1324,7 +1329,7 @@ export function SocioForm({
           <div className={`grid grid-cols-1 ${editingSocio && isAdmin ? 'sm:grid-cols-2' : ''} gap-4`}>
             <div>
               <label
-                htmlFor="email"
+                htmlFor={`f_${fieldScopeId}_5`}
                 className="block text-xs font-medium text-zinc-300 mb-1.5"
               >
                 {!isAdmin && linkedGoogleEmail
@@ -1332,10 +1337,14 @@ export function SocioForm({
                   : 'Indirizzo e-mail (opzionale)'}
               </label>
               <input
-                id="email"
-                name={fieldName('email')}
-                type="email"
-                autoComplete="off"
+                id={`f_${fieldScopeId}_5`}
+                name={fieldName('f5')}
+                type="text"
+                inputMode="email"
+                autoComplete="one-time-code"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 aria-autocomplete="none"
                 data-lpignore="true"
                 data-1p-ignore="true"
@@ -1391,16 +1400,18 @@ export function SocioForm({
             {editingSocio && isAdmin && (
               <div>
                 <label
-                  htmlFor="data_registrazione"
+                  htmlFor={`f_${fieldScopeId}_6`}
                   className="block text-xs font-medium text-zinc-300 mb-1.5"
                 >
                   Valida dal / Data registrazione (GG/MM/AAAA)
                 </label>
                 <input
-                  id="data_registrazione"
-                  name={fieldName('data_registrazione')}
+                  id={`f_${fieldScopeId}_6`}
+                  name={fieldName('f6')}
                   type="text"
-                  autoComplete="off"
+                  autoComplete="one-time-code"
+                  autoCorrect="off"
+                  spellCheck={false}
                   data-lpignore="true"
                   maxLength={MAX_DATE_STR_LENGTH}
                   value={form.data_registrazione}
@@ -1448,18 +1459,20 @@ export function SocioForm({
             <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
               <div className="sm:col-span-4">
                 <label
-                  htmlFor="birthDateInput"
+                  htmlFor={`f_${fieldScopeId}_7`}
                   className="block text-xs font-medium text-zinc-300 mb-1"
                 >
                   Data di nascita
                 </label>
                 <div className="relative">
                   <input
-                    id="birthDateInput"
-                    name={fieldName('birthDateInput')}
+                    id={`f_${fieldScopeId}_7`}
+                    name={fieldName('f7')}
                     type="text"
                     inputMode="numeric"
-                    autoComplete="off"
+                    autoComplete="one-time-code"
+                    autoCorrect="off"
+                    spellCheck={false}
                     aria-autocomplete="none"
                     data-lpignore="true"
                     data-1p-ignore="true"
@@ -1495,7 +1508,7 @@ export function SocioForm({
                     <Calendar className="w-4 h-4 pointer-events-none" />
                     <input
                       type="date"
-                      name={fieldName('birthDatePicker')}
+                      name={fieldName('f7p')}
                       autoComplete="off"
                       aria-label="Scegli data di nascita dal calendario"
                       min="1900-01-01"
@@ -1559,16 +1572,18 @@ export function SocioForm({
 
               <div className="sm:col-span-6 relative">
                 <label
-                  htmlFor="birthPlaceInput"
+                  htmlFor={`f_${fieldScopeId}_8`}
                   className="block text-xs font-medium text-zinc-300 mb-1"
                 >
                   Luogo di nascita (Comune o Stato Estero)
                 </label>
                 <input
-                  id="birthPlaceInput"
-                  name={fieldName('birthPlaceInput')}
+                  id={`f_${fieldScopeId}_8`}
+                  name={fieldName('f8')}
                   type="text"
-                  autoComplete="off"
+                  autoComplete="one-time-code"
+                  autoCorrect="off"
+                  spellCheck={false}
                   aria-autocomplete="none"
                   data-lpignore="true"
                   data-1p-ignore="true"
@@ -1847,16 +1862,16 @@ export function SocioForm({
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label
-                      htmlFor="numeroProgressivo"
+                      htmlFor={`f_${fieldScopeId}_9`}
                       className="block text-xs font-medium text-zinc-300 mb-1"
                     >
                       N. Progressivo
                     </label>
                     <input
-                      id="numeroProgressivo"
-                      name={fieldName('numeroProgressivo')}
+                      id={`f_${fieldScopeId}_9`}
+                      name={fieldName('f9')}
                       type="number"
-                      autoComplete="off"
+                      autoComplete="one-time-code"
                       min={1}
                       max={1000000}
                       value={form.numeroProgressivo}
@@ -1873,14 +1888,14 @@ export function SocioForm({
 
                   <div>
                     <label
-                      htmlFor="categoriaSocio"
+                      htmlFor={`f_${fieldScopeId}_9c`}
                       className="block text-xs font-medium text-zinc-300 mb-1"
                     >
                       Categoria socio
                     </label>
                     <select
-                      id="categoriaSocio"
-                      name={fieldName('categoriaSocio')}
+                      id={`f_${fieldScopeId}_9c`}
+                      name={fieldName('f9c')}
                       autoComplete="off"
                       value={form.categoriaSocio}
                       onChange={(e) =>
@@ -1900,16 +1915,18 @@ export function SocioForm({
 
                   <div>
                     <label
-                      htmlFor="numeroTessera"
+                      htmlFor={`f_${fieldScopeId}_10`}
                       className="block text-xs font-medium text-zinc-300 mb-1"
                     >
                       Numero tessera
                     </label>
                     <input
-                      id="numeroTessera"
-                      name={fieldName('numeroTessera')}
+                      id={`f_${fieldScopeId}_10`}
+                      name={fieldName('f10')}
                       type="text"
-                      autoComplete="off"
+                      autoComplete="one-time-code"
+                      autoCorrect="off"
+                      spellCheck={false}
                       data-lpignore="true"
                       maxLength={MAX_TESSERA_NUM_LENGTH}
                       value={form.numeroTessera}
@@ -1925,16 +1942,18 @@ export function SocioForm({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label
-                      htmlFor="dataAmmissione"
+                      htmlFor={`f_${fieldScopeId}_11`}
                       className="block text-xs font-medium text-zinc-300 mb-1"
                     >
                       Data ammissione (GG/MM/AAAA)
                     </label>
                     <input
-                      id="dataAmmissione"
-                      name={fieldName('dataAmmissione')}
+                      id={`f_${fieldScopeId}_11`}
+                      name={fieldName('f11')}
                       type="text"
-                      autoComplete="off"
+                      autoComplete="one-time-code"
+                      autoCorrect="off"
+                      spellCheck={false}
                       data-lpignore="true"
                       maxLength={MAX_DATE_STR_LENGTH}
                       value={form.dataAmmissione}
@@ -1951,16 +1970,18 @@ export function SocioForm({
 
                   <div>
                     <label
-                      htmlFor="estremiDelibera"
+                      htmlFor={`f_${fieldScopeId}_12`}
                       className="block text-xs font-medium text-zinc-300 mb-1"
                     >
                       Estremi delibera ammissione
                     </label>
                     <input
-                      id="estremiDelibera"
-                      name={fieldName('estremiDelibera')}
+                      id={`f_${fieldScopeId}_12`}
+                      name={fieldName('f12')}
                       type="text"
-                      autoComplete="off"
+                      autoComplete="one-time-code"
+                      autoCorrect="off"
+                      spellCheck={false}
                       data-lpignore="true"
                       maxLength={MAX_DELIBERA_LENGTH}
                       value={form.estremiDelibera}
@@ -1979,16 +2000,18 @@ export function SocioForm({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#272b36]">
                   <div>
                     <label
-                      htmlFor="dataCessazione"
+                      htmlFor={`f_${fieldScopeId}_13`}
                       className="block text-xs font-medium text-zinc-300 mb-1"
                     >
                       Data cessazione (storico)
                     </label>
                     <input
-                      id="dataCessazione"
-                      name={fieldName('dataCessazione')}
+                      id={`f_${fieldScopeId}_13`}
+                      name={fieldName('f13')}
                       type="text"
-                      autoComplete="off"
+                      autoComplete="one-time-code"
+                      autoCorrect="off"
+                      spellCheck={false}
                       data-lpignore="true"
                       maxLength={MAX_DATE_STR_LENGTH}
                       value={form.dataCessazione}
@@ -2005,16 +2028,18 @@ export function SocioForm({
 
                   <div>
                     <label
-                      htmlFor="causaCessazione"
+                      htmlFor={`f_${fieldScopeId}_14`}
                       className="block text-xs font-medium text-zinc-300 mb-1"
                     >
                       Causa cessazione
                     </label>
                     <input
-                      id="causaCessazione"
-                      name={fieldName('causaCessazione')}
+                      id={`f_${fieldScopeId}_14`}
+                      name={fieldName('f14')}
                       type="text"
-                      autoComplete="off"
+                      autoComplete="one-time-code"
+                      autoCorrect="off"
+                      spellCheck={false}
                       data-lpignore="true"
                       list="cause-cessazione-list"
                       maxLength={MAX_DELIBERA_LENGTH}

@@ -28,6 +28,10 @@ import {
   sortSociList,
   type SocioSortMode,
 } from '../utils/socioSorting';
+import {
+  buildProgressiviOrderPlan,
+  reorderProgressiviByImmissione,
+} from '../utils/progressiviSync';
 
 interface LibroSociViewProps {
   soci: Socio[];
@@ -106,6 +110,11 @@ export function LibroSociView({
   const [currentPage, setCurrentPage] = useState(1);
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
   const [isExportingExcel, setIsExportingExcel] = useState(false);
+  const [reorderModalOpen, setReorderModalOpen] = useState(false);
+  const [reorderDataset, setReorderDataset] = useState<Socio[] | null>(null);
+  const [loadingReorderDataset, setLoadingReorderDataset] = useState(false);
+  const [includeUnnumberedOnReorder, setIncludeUnnumberedOnReorder] = useState(false);
+  const [isReorderingProgressivi, setIsReorderingProgressivi] = useState(false);
 
   const filterList = (source: Socio[]): Socio[] => {
     const q = searchQuery.trim().toLowerCase();
@@ -230,6 +239,57 @@ export function LibroSociView({
     }
   };
 
+  const openReorderProgressiviModal = async () => {
+    if (isReorderingProgressivi) return;
+    setIncludeUnnumberedOnReorder(enrolledCount === 0);
+    setReorderDataset(soci);
+    setReorderModalOpen(true);
+    if (hasMoreOnServer) {
+      setLoadingReorderDataset(true);
+      try {
+        const fullDataset = await onExportAll();
+        setReorderDataset(fullDataset);
+      } finally {
+        setLoadingReorderDataset(false);
+      }
+    }
+  };
+
+  const reorderPlanPreview = useMemo(() => {
+    const source = reorderDataset ?? soci;
+    return buildProgressiviOrderPlan(source, includeUnnumberedOnReorder);
+  }, [reorderDataset, soci, includeUnnumberedOnReorder]);
+
+  const handleConfirmReorderProgressivi = async () => {
+    if (isReorderingProgressivi) return;
+    setIsReorderingProgressivi(true);
+    try {
+      const fullDataset = reorderDataset ?? (await onExportAll());
+      const { total, updated } = await reorderProgressiviByImmissione(
+        fullDataset,
+        includeUnnumberedOnReorder
+      );
+      setReorderModalOpen(false);
+      if (updated === 0) {
+        onNotify(
+          `I ${total} numeri progressivi risultano già ordinati per data di immissione.`
+        );
+      } else {
+        onNotify(
+          `Riordinati ${updated} numeri progressivi su ${total} in base alla data di immissione.`
+        );
+      }
+    } catch (err) {
+      onNotify(
+        err instanceof Error
+          ? err.message
+          : 'Errore durante il riordino dei numeri progressivi.'
+      );
+    } finally {
+      setIsReorderingProgressivi(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Header & PDF/Excel Export Controls */}
@@ -262,6 +322,23 @@ export function LibroSociView({
               <ChevronDown className="w-3.5 h-3.5 text-zinc-400" />
             )}
           </button>
+
+          {soci.length > 0 && (
+            <button
+              type="button"
+              disabled={isReorderingProgressivi}
+              onClick={() => void openReorderProgressiviModal()}
+              title="Ordina e ricalcola i numeri progressivi (#1, #2, ...) in base alla data di immissione"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 bg-[#171a21] hover:bg-zinc-800 disabled:opacity-50 border border-[#272b36] text-zinc-100 text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {isReorderingProgressivi ? (
+                <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+              ) : (
+                <ArrowUpDown className="w-4 h-4 text-amber-400" />
+              )}
+              Ordina progressivi
+            </button>
+          )}
 
           <button
             type="button"
@@ -950,6 +1027,124 @@ export function LibroSociView({
           </div>
         )}
       </div>
+
+      {reorderModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="libro-reorder-prog-title"
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+        >
+          <div className="max-w-lg w-full bg-[#171a21] border border-[#272b36] rounded-xl p-6 space-y-4">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2
+                  id="libro-reorder-prog-title"
+                  className="text-base sm:text-lg font-semibold text-zinc-100"
+                >
+                  Ordina N. Progressivo per data di immissione
+                </h2>
+                <p className="text-xs text-zinc-400 mt-1">
+                  Ricalcola la numerazione (#1, #2, ...) dalla data di immissione/ammissione più vecchia alla più recente (a parità di data, in ordine alfabetico).
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isReorderingProgressivi}
+                onClick={() => setReorderModalOpen(false)}
+                aria-label="Chiudi finestra riordino"
+                className="text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <label className="flex items-start gap-2.5 text-xs text-zinc-300 cursor-pointer bg-[#0e1015] border border-[#272b36] rounded-lg px-3.5 py-2.5">
+              <input
+                type="checkbox"
+                checked={includeUnnumberedOnReorder}
+                onChange={(e) => setIncludeUnnumberedOnReorder(e.target.checked)}
+                className="mt-0.5 accent-amber-500 w-4 h-4 shrink-0 cursor-pointer"
+              />
+              <span>
+                Includi anche i soci ancora <strong className="text-zinc-100">&quot;Da iscrivere&quot;</strong> (assegna loro un numero progressivo in base alla data)
+              </span>
+            </label>
+
+            {loadingReorderDataset ? (
+              <div className="flex items-center gap-2 text-xs text-zinc-400 py-2">
+                <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+                <span>Caricamento elenco completo soci...</span>
+              </div>
+            ) : (
+              <div className="bg-[#0e1015] border border-[#272b36] rounded-lg p-3 space-y-2">
+                <div className="text-xs font-medium text-zinc-300 tabular-nums">
+                  Anteprima ordine su {reorderPlanPreview.length} nominativi:
+                </div>
+                {reorderPlanPreview.length === 0 ? (
+                  <p className="text-xs text-zinc-500">
+                    Nessun socio numerato da riordinare. Spunta l&apos;opzione sopra per numerarli tutti.
+                  </p>
+                ) : (
+                  <div className="max-h-44 overflow-y-auto divide-y divide-[#272b36] text-xs">
+                    {reorderPlanPreview.slice(0, 8).map((item) => (
+                      <div
+                        key={item.socio.id}
+                        className="py-1.5 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0 truncate text-zinc-200">
+                          <span className="font-mono font-semibold text-amber-400 mr-2 tabular-nums">
+                            #{item.nextProg}
+                          </span>
+                          <span>
+                            {item.socio.cognome} {item.socio.nome}
+                          </span>
+                        </div>
+                        <span className="font-mono text-[11px] text-zinc-400 shrink-0 tabular-nums">
+                          {item.dateLabel}
+                        </span>
+                      </div>
+                    ))}
+                    {reorderPlanPreview.length > 8 && (
+                      <div className="pt-1.5 text-[11px] text-zinc-500">
+                        ... e altri {reorderPlanPreview.length - 8} nominativi
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#272b36]">
+              <button
+                type="button"
+                disabled={isReorderingProgressivi}
+                onClick={() => setReorderModalOpen(false)}
+                className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-sm font-medium rounded-lg transition-colors cursor-pointer"
+              >
+                Annulla
+              </button>
+              <button
+                type="button"
+                disabled={
+                  isReorderingProgressivi ||
+                  loadingReorderDataset ||
+                  reorderPlanPreview.length === 0
+                }
+                onClick={() => void handleConfirmReorderProgressivi()}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 text-sm font-semibold rounded-lg transition-colors cursor-pointer"
+              >
+                {isReorderingProgressivi ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ArrowUpDown className="w-4 h-4" />
+                )}
+                Applica ordine per data
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

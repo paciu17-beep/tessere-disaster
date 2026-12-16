@@ -62,11 +62,21 @@ export const LIBRO_SORT_OPTIONS: Array<{ value: SocioSortMode; label: string }> 
 function parseAnyItalianDateMs(dateStr?: string): number | null {
   if (!dateStr) return null;
   const trimmed = dateStr.trim();
-  const match = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
-  if (!match) return null;
-  const day = Number(match[1]);
-  const month = Number(match[2]);
-  const year = Number(match[3]);
+  const isoMatch = trimmed.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  let day: number;
+  let month: number;
+  let year: number;
+  if (isoMatch) {
+    year = Number(isoMatch[1]);
+    month = Number(isoMatch[2]);
+    day = Number(isoMatch[3]);
+  } else {
+    const match = trimmed.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+    if (!match) return null;
+    day = Number(match[1]);
+    month = Number(match[2]);
+    year = Number(match[3]);
+  }
   if (
     !Number.isInteger(day) ||
     !Number.isInteger(month) ||
@@ -120,6 +130,39 @@ function compareNullableNumbers(
   if (a === null) return 1; // Keep missing values at the bottom
   if (b === null) return -1;
   return dir === 'asc' ? a - b : b - a;
+}
+
+export function getSocioImmissioneMs(s: Socio): number | null {
+  return (
+    parseAnyItalianDateMs(s.dataAmmissione) ??
+    parseAnyItalianDateMs(s.data_registrazione) ??
+    (typeof s.createdAt?.toMillis === 'function' ? s.createdAt.toMillis() : null)
+  );
+}
+
+export function compareSociByImmissione(a: Socio, b: Socio): number {
+  const primaryDiff = compareNullableNumbers(
+    getSocioImmissioneMs(a),
+    getSocioImmissioneMs(b),
+    'asc'
+  );
+  if (primaryDiff !== 0) return primaryDiff;
+
+  const regDiff = compareNullableNumbers(
+    parseAnyItalianDateMs(a.data_registrazione),
+    parseAnyItalianDateMs(b.data_registrazione),
+    'asc'
+  );
+  if (regDiff !== 0) return regDiff;
+
+  const createdDiff = compareNullableNumbers(
+    typeof a.createdAt?.toMillis === 'function' ? a.createdAt.toMillis() : null,
+    typeof b.createdAt?.toMillis === 'function' ? b.createdAt.toMillis() : null,
+    'asc'
+  );
+  if (createdDiff !== 0) return createdDiff;
+
+  return compareAlpha(a, b);
 }
 
 export function sortSociList(

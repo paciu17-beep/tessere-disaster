@@ -61,6 +61,11 @@ import {
   sortSociList,
   type SocioSortMode,
 } from '../utils/socioSorting';
+import {
+  assignMissingProgressiviByImmissione,
+  buildProgressiviOrderPlan,
+  reorderProgressiviByImmissione,
+} from '../utils/progressiviSync';
 import { parseExcelRows } from '../utils/validation';
 import { AcsiToolsModal } from './AcsiToolsModal';
 import { CfBarcode } from './CfBarcode';
@@ -112,16 +117,6 @@ function isInLibroSoci(s: Socio): boolean {
   );
 }
 
-function parseItalianDateToTimestamp(value?: string): number {
-  if (!value) return Number.MAX_SAFE_INTEGER;
-  const match = value.trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-  if (!match) return Number.MAX_SAFE_INTEGER;
-  const day = Number(match[1]);
-  const month = Number(match[2]) - 1;
-  const year = Number(match[3]);
-  return new Date(year, month, day).getTime();
-}
-
 export function LineupArchivio({
   user,
   isAdmin,
@@ -163,6 +158,11 @@ export function LineupArchivio({
   const [renewError, setRenewError] = useState<string | null>(null);
 
   const [isAssigningProgressivi, setIsAssigningProgressivi] = useState(false);
+  const [reorderModalOpen, setReorderModalOpen] = useState(false);
+  const [reorderDataset, setReorderDataset] = useState<Socio[] | null>(null);
+  const [loadingReorderDataset, setLoadingReorderDataset] = useState(false);
+  const [includeUnnumberedOnReorder, setIncludeUnnumberedOnReorder] = useState(false);
+  const [isReorderingProgressivi, setIsReorderingProgressivi] = useState(false);
   const [cessazioneSocio, setCessazioneSocio] = useState<Socio | null>(null);
   const [cessazioneData, setCessazioneData] = useState('');
   const [cessazioneCausa, setCessazioneCausa] = useState('');
@@ -322,49 +322,14 @@ export function LineupArchivio({
 
   const handleAssignProgressivi = async () => {
     if (!isAdmin || isAssigningProgressivi) return;
-    const unnumbered = soci.filter(
-      (s) =>
-        typeof s.numeroProgressivo !== 'number' ||
-        !Number.isInteger(s.numeroProgressivo) ||
-        s.numeroProgressivo < 1
-    );
-    if (unnumbered.length === 0) return;
-
     setIsAssigningProgressivi(true);
     try {
-      let nextProg =
-        soci.reduce(
-          (max, s) =>
-            typeof s.numeroProgressivo === 'number' && s.numeroProgressivo > max
-              ? s.numeroProgressivo
-              : max,
-          0
-        ) + 1;
-
-      const sortedChrono = [...unnumbered].sort((a, b) => {
-        const ta = a.createdAt?.toMillis?.() ?? parseItalianDateToTimestamp(a.data_registrazione);
-        const tb = b.createdAt?.toMillis?.() ?? parseItalianDateToTimestamp(b.data_registrazione);
-        if (ta !== tb) return ta - tb;
-        return a.cognome.localeCompare(b.cognome, 'it');
-      });
-
-      const assignedMap = new Map<string, number>();
-      for (let i = 0; i < sortedChrono.length; i += FIRESTORE_BATCH_CHUNK) {
-        const chunk = sortedChrono.slice(i, i + FIRESTORE_BATCH_CHUNK);
-        const batch = writeBatch(db);
-        for (const s of chunk) {
-          const prog = nextProg++;
-          assignedMap.set(s.id, prog);
-          batch.update(doc(db, 'soci', s.id), {
-            numeroProgressivo: prog,
-            updatedAt: serverTimestamp(),
-          });
-        }
-        try {
-          await batch.commit();
-        } catch (err) {
-          handleFirestoreError(err, OperationType.UPDATE, 'soci');
-        }
+      const fullList = await onExportAll();
+      const { assigned, assignedMap } =
+        await assignMissingProgressiviByImmissione(fullList);
+      if (assigned === 0) {
+        onNotify('Tutti i soci hanno già un numero progressivo.');
+        return;
       }
 
       setCfLookupResults((prev) =>
@@ -374,10 +339,67 @@ export function LineupArchivio({
         })
       );
       onNotify(
-        `Assegnati ${sortedChrono.length} numeri progressivi in ordine cronologico.`
+        `Assegnati ${assigned} numeri progressivi in base alla data di immissione.`
       );
     } finally {
       setIsAssigningProgressivi(false);
+    }
+  };
+
+  const openReorderProgressiviModal = async () => {
+    if (!isAdmin || isReorderingProgressivi) return;
+    setIncludeUnnumberedOnReorder(libroSociCount === 0);
+    setReorderDataset(soci);
+    setReorderModalOpen(true);
+    if (hasMoreOnServer) {
+      setLoadingReorderDataset(true);
+      try {
+        const fullList = await onExportAll();
+        setReorderDataset(fullList);
+      } finally {
+        setLoadingReorderDataset(false);
+      }
+    }
+  };
+
+  const reorderPlanPreview = useMemo(() => {
+    const source = reorderDataset ?? soci;
+    return buildProgressiviOrderPlan(source, includeUnnumberedOnReorder);
+  }, [reorderDataset, soci, includeUnnumberedOnReorder]);
+
+  const handleConfirmReorderProgressivi = async () => {
+    if (!isAdmin || isReorderingProgressivi) return;
+    setIsReorderingProgressivi(true);
+    try {
+      const fullList = reorderDataset ?? (await onExportAll());
+      const { total, updated, assignedMap } = await reorderProgressiviByImmissione(
+        fullList,
+        includeUnnumberedOnReorder
+      );
+      setCfLookupResults((prev) =>
+        prev.map((item) => {
+          const prog = assignedMap.get(item.id);
+          return prog ? { ...item, numeroProgressivo: prog } : item;
+        })
+      );
+      setReorderModalOpen(false);
+      if (updated === 0) {
+        onNotify(
+          `I ${total} numeri progressivi risultano già ordinati per data di immissione.`
+        );
+      } else {
+        onNotify(
+          `Riordinati ${updated} numeri progressivi su ${total} in base alla data di immissione.`
+        );
+      }
+    } catch (err) {
+      onNotify(
+        err instanceof Error
+          ? err.message
+          : 'Errore durante il riordino dei numeri progressivi.'
+      );
+    } finally {
+      setIsReorderingProgressivi(false);
     }
   };
 
@@ -1054,7 +1076,7 @@ export function LineupArchivio({
         }
         if (row.dataAmmissione) payload.dataAmmissione = row.dataAmmissione.slice(0, 20);
         if (row.estremiDelibera) payload.estremiDelibera = row.estremiDelibera.slice(0, 120);
-        if (row.categoriaSocio) payload.categoriaSocio = row.categoriaSocio.slice(0, 40);
+        payload.categoriaSocio = (row.categoriaSocio || 'Ordinario').slice(0, 40);
         if (row.numeroTessera) payload.numeroTessera = row.numeroTessera.slice(0, 40);
         if (typeof row.tesseraFatta === 'boolean') payload.tesseraFatta = row.tesseraFatta;
         if (typeof row.quotaPagata === 'boolean') payload.quotaPagata = row.quotaPagata;
@@ -1130,7 +1152,7 @@ export function LineupArchivio({
                 type="button"
                 disabled={isAssigningProgressivi}
                 onClick={() => void handleAssignProgressivi()}
-                title="Assegna in ordine cronologico il numero progressivo ai soci che non ne hanno ancora uno"
+                title="Assegna in base alla data di immissione il numero progressivo ai soci che non ne hanno ancora uno"
                 className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 border text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   isAssigningProgressivi
                     ? 'bg-amber-500/20 border-amber-400 text-amber-200 ring-1 ring-amber-400/40'
@@ -1145,6 +1167,23 @@ export function LineupArchivio({
                 {isAssigningProgressivi
                   ? 'Numerazione in corso...'
                   : `Numera progressivi (${unnumberedCount})`}
+              </button>
+            )}
+
+            {soci.length > 0 && (
+              <button
+                type="button"
+                disabled={isReorderingProgressivi}
+                onClick={() => void openReorderProgressiviModal()}
+                title="Ordina e ricalcola i numeri progressivi (#1, #2, ...) in base alla data di immissione"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-[#171a21] hover:bg-zinc-800 border border-[#272b36] text-zinc-100 text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {isReorderingProgressivi ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+                ) : (
+                  <ArrowUpDown className="w-4 h-4 text-amber-400" />
+                )}
+                Ordina progressivi
               </button>
             )}
 
@@ -1797,9 +1836,9 @@ export function LineupArchivio({
                             </span>
                           )
                         )}
-                        {isAdmin && s.categoriaSocio && (
+                        {isAdmin && (
                           <span className="text-[11px] font-medium px-2 py-0.5 bg-[#0e1015] border border-[#2d3240] text-zinc-300 rounded">
-                            {s.categoriaSocio}
+                            {s.categoriaSocio || 'Ordinario'}
                           </span>
                         )}
                       </div>
@@ -2305,9 +2344,9 @@ export function LineupArchivio({
                             <span>{s.cognome}</span>{' '}
                             <span className="font-normal text-zinc-300">{s.nome}</span>
                           </span>
-                          {isAdmin && s.categoriaSocio && (
+                          {isAdmin && (
                             <span className="text-[11px] font-medium px-1.5 py-0.5 bg-[#0e1015] border border-[#2d3240] text-zinc-300 rounded shrink-0">
-                              {s.categoriaSocio}
+                              {s.categoriaSocio || 'Ordinario'}
                             </span>
                           )}
                         </div>
@@ -3266,6 +3305,124 @@ export function LineupArchivio({
                   Registra nello storico
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {reorderModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reorder-prog-title"
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+        >
+          <div className="max-w-lg w-full bg-[#171a21] border border-[#272b36] rounded-xl p-6 space-y-4">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2
+                  id="reorder-prog-title"
+                  className="text-base sm:text-lg font-semibold text-zinc-100"
+                >
+                  Ordina N. Progressivo per data di immissione
+                </h2>
+                <p className="text-xs text-zinc-400 mt-1">
+                  Ricalcola la numerazione (#1, #2, ...) dalla data di immissione/ammissione più vecchia alla più recente (a parità di data, in ordine alfabetico).
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isReorderingProgressivi}
+                onClick={() => setReorderModalOpen(false)}
+                aria-label="Chiudi finestra riordino"
+                className="text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <label className="flex items-start gap-2.5 text-xs text-zinc-300 cursor-pointer bg-[#0e1015] border border-[#272b36] rounded-lg px-3.5 py-2.5">
+              <input
+                type="checkbox"
+                checked={includeUnnumberedOnReorder}
+                onChange={(e) => setIncludeUnnumberedOnReorder(e.target.checked)}
+                className="mt-0.5 accent-amber-500 w-4 h-4 shrink-0 cursor-pointer"
+              />
+              <span>
+                Includi anche i soci ancora <strong className="text-zinc-100">&quot;Da iscrivere&quot;</strong> (assegna loro un numero progressivo in base alla data)
+              </span>
+            </label>
+
+            {loadingReorderDataset ? (
+              <div className="flex items-center gap-2 text-xs text-zinc-400 py-2">
+                <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+                <span>Caricamento elenco completo soci...</span>
+              </div>
+            ) : (
+              <div className="bg-[#0e1015] border border-[#272b36] rounded-lg p-3 space-y-2">
+                <div className="text-xs font-medium text-zinc-300 tabular-nums">
+                  Anteprima ordine su {reorderPlanPreview.length} nominativi:
+                </div>
+                {reorderPlanPreview.length === 0 ? (
+                  <p className="text-xs text-zinc-500">
+                    Nessun socio numerato da riordinare. Spunta l&apos;opzione sopra per numerarli tutti.
+                  </p>
+                ) : (
+                  <div className="max-h-44 overflow-y-auto divide-y divide-[#272b36] text-xs">
+                    {reorderPlanPreview.slice(0, 8).map((item) => (
+                      <div
+                        key={item.socio.id}
+                        className="py-1.5 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0 truncate text-zinc-200">
+                          <span className="font-mono font-semibold text-amber-400 mr-2 tabular-nums">
+                            #{item.nextProg}
+                          </span>
+                          <span>
+                            {item.socio.cognome} {item.socio.nome}
+                          </span>
+                        </div>
+                        <span className="font-mono text-[11px] text-zinc-400 shrink-0 tabular-nums">
+                          {item.dateLabel}
+                        </span>
+                      </div>
+                    ))}
+                    {reorderPlanPreview.length > 8 && (
+                      <div className="pt-1.5 text-[11px] text-zinc-500">
+                        ... e altri {reorderPlanPreview.length - 8} nominativi
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#272b36]">
+              <button
+                type="button"
+                disabled={isReorderingProgressivi}
+                onClick={() => setReorderModalOpen(false)}
+                className="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-sm font-medium rounded-lg transition-colors cursor-pointer"
+              >
+                Annulla
+              </button>
+              <button
+                type="button"
+                disabled={
+                  isReorderingProgressivi ||
+                  loadingReorderDataset ||
+                  reorderPlanPreview.length === 0
+                }
+                onClick={() => void handleConfirmReorderProgressivi()}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-zinc-950 text-sm font-semibold rounded-lg transition-colors cursor-pointer"
+              >
+                {isReorderingProgressivi ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ArrowUpDown className="w-4 h-4" />
+                )}
+                Applica ordine per data
+              </button>
             </div>
           </div>
         </div>

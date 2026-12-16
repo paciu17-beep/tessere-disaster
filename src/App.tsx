@@ -154,6 +154,7 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('form');
   const [editingSocio, setEditingSocio] = useState<Socio | null>(null);
+  const [formResetNonce, setFormResetNonce] = useState(0);
 
   const [soci, setSoci] = useState<Socio[]>([]);
   const [adminQuickSoci, setAdminQuickSoci] = useState<Socio[] | null>(null);
@@ -515,6 +516,22 @@ export default function App() {
     await signOutUser();
   };
 
+  const goToCleanForm = () => {
+    setEditingSocio(null);
+    setSubmittedReceipt(null);
+    setFormResetNonce((n) => n + 1);
+    setActiveTab('form');
+  };
+
+  const handleSwitchTab = (tab: ActiveTab) => {
+    if (tab === 'form') {
+      goToCleanForm();
+      return;
+    }
+    setEditingSocio(null);
+    setActiveTab(tab);
+  };
+
   const handleEditSocio = (socio: Socio) => {
     setEditingSocio(socio);
     setActiveTab('form');
@@ -567,7 +584,7 @@ export default function App() {
             href="#top"
             onClick={(e) => {
               e.preventDefault();
-              setActiveTab('form');
+              goToCleanForm();
             }}
             aria-label="APS DIS_ASTER — Torna al modulo"
             className="inline-flex items-center shrink-0"
@@ -587,7 +604,7 @@ export default function App() {
             <button
               type="button"
               aria-current={activeTab === 'form' ? 'page' : undefined}
-              onClick={() => setActiveTab('form')}
+              onClick={() => handleSwitchTab('form')}
               className={`px-2.5 sm:px-3 py-1.5 rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 activeTab === 'form'
                   ? 'bg-amber-500/15 border-amber-400/60 text-amber-300 font-semibold'
@@ -600,7 +617,7 @@ export default function App() {
               <button
                 type="button"
                 aria-current={activeTab === 'archivio' ? 'page' : undefined}
-                onClick={() => setActiveTab('archivio')}
+                onClick={() => handleSwitchTab('archivio')}
                 className={`px-2.5 sm:px-3 py-1.5 rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   activeTab === 'archivio'
                     ? 'bg-amber-500/15 border-amber-400/60 text-amber-300 font-semibold'
@@ -614,7 +631,7 @@ export default function App() {
               <button
                 type="button"
                 aria-current={activeTab === 'libroSoci' ? 'page' : undefined}
-                onClick={() => setActiveTab('libroSoci')}
+                onClick={() => handleSwitchTab('libroSoci')}
                 className={`px-2.5 sm:px-3 py-1.5 rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   activeTab === 'libroSoci'
                     ? 'bg-amber-500/15 border-amber-400/60 text-amber-300 font-semibold'
@@ -765,7 +782,7 @@ export default function App() {
                 {activeTab === 'form' ? (
                   <button
                     type="button"
-                    onClick={() => setActiveTab('archivio')}
+                    onClick={() => handleSwitchTab('archivio')}
                     className="inline-flex items-center justify-center min-h-[40px] px-4 py-2 bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                   >
                     Vedi Le Mie Tessere
@@ -773,7 +790,7 @@ export default function App() {
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setActiveTab('form')}
+                    onClick={() => goToCleanForm()}
                     className="inline-flex items-center justify-center min-h-[40px] px-4 py-2 bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                   >
                     Compila nuovo modulo
@@ -844,7 +861,7 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSubmittedReceipt(null)}
+                  onClick={() => goToCleanForm()}
                   className="inline-flex items-center justify-center min-h-[42px] px-4 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap"
                 >
                   Nuova registrazione
@@ -898,6 +915,7 @@ export default function App() {
             signingIn={signingIn}
             associationSettings={associationSettings}
             editingSocio={editingSocio}
+            resetNonce={formResetNonce}
             adminSociList={
               loadedLimit === null && soci.length > 0
                 ? soci
@@ -905,7 +923,7 @@ export default function App() {
             }
             onEnsureAdminSoci={ensureAdminQuickSoci}
             onOpenSocioCard={handleEditSocio}
-            onCancelEdit={() => setEditingSocio(null)}
+            onCancelEdit={() => goToCleanForm()}
             onSaved={handleSaved}
             onNotify={(message) => setToast({ message })}
             onSignIn={handleSignIn}
@@ -930,7 +948,7 @@ export default function App() {
               }
             }}
             onExportAll={fetchAllSociForExport}
-            onGoToLineup={() => setActiveTab('archivio')}
+            onGoToLineup={() => handleSwitchTab('archivio')}
             onNotify={(message) => setToast({ message })}
           />
         ) : user ? (
@@ -951,7 +969,7 @@ export default function App() {
             loading={loadingSoci}
             error={sociError}
             onEditSocio={handleEditSocio}
-            onGoToForm={() => setActiveTab('form')}
+            onGoToForm={() => goToCleanForm()}
             onLoadMore={() =>
               setLoadedLimit((prev) => {
                 const next = prev === null ? null : prev + ADMIN_LOAD_STEP;

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   addDoc,
@@ -18,6 +18,7 @@ import {
   LogIn,
   Pencil,
   RefreshCw,
+  RotateCcw,
   Search,
   X,
 } from 'lucide-react';
@@ -54,6 +55,7 @@ interface SocioFormProps {
   signingIn?: boolean;
   associationSettings: AssociationSettings;
   editingSocio: Socio | null;
+  resetNonce?: number;
   adminSociList?: Socio[];
   onEnsureAdminSoci?: () => Promise<Socio[]>;
   onOpenSocioCard?: (socio: Socio) => void;
@@ -133,6 +135,7 @@ export function SocioForm({
   signingIn = false,
   associationSettings,
   editingSocio,
+  resetNonce = 0,
   adminSociList = [],
   onEnsureAdminSoci,
   onOpenSocioCard,
@@ -141,6 +144,10 @@ export function SocioForm({
   onNotify,
   onSignIn,
 }: SocioFormProps) {
+  const fieldScopeId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const [fieldEpoch, setFieldEpoch] = useState(0);
+  const fieldName = (key: string) => `nohist_${fieldScopeId}_${fieldEpoch}_${key}`;
+
   const linkedGoogleEmail = getLinkedGoogleEmail(user, isAdmin);
   const [form, setForm] = useState<SocioFormState>(() => ({
     ...EMPTY_FORM,
@@ -317,6 +324,28 @@ export function SocioForm({
     }
   };
 
+  const resetToCleanForm = useCallback(
+    (clearSearch = false) => {
+      setForm({
+        ...EMPTY_FORM,
+        email: linkedGoogleEmail,
+      });
+      setBirthDateInput('');
+      setGenderInput('');
+      setBirthPlaceInput('');
+      setShowComuneSuggestions(false);
+      cfAutoComputedRef.current = false;
+      setErrors({});
+      setCfTouched(false);
+      setSubmitError(null);
+      setFieldEpoch((prev) => prev + 1);
+      if (clearSearch) {
+        setQuickSearchQuery('');
+      }
+    },
+    [linkedGoogleEmail]
+  );
+
   useEffect(() => {
     if (editingSocio) {
       setForm({
@@ -354,20 +383,51 @@ export function SocioForm({
       setCfTouched(false);
       setSubmitError(null);
     } else {
-      setForm({
-        ...EMPTY_FORM,
-        email: linkedGoogleEmail,
-      });
-      setBirthDateInput('');
-      setGenderInput('');
-      setBirthPlaceInput('');
-      setShowComuneSuggestions(false);
-      cfAutoComputedRef.current = false;
-      setErrors({});
-      setCfTouched(false);
-      setSubmitError(null);
+      resetToCleanForm(false);
     }
   }, [editingSocio]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (resetNonce === 0 || editingSocio) return;
+    resetToCleanForm(true);
+  }, [resetNonce, editingSocio, resetToCleanForm]);
+
+  useEffect(() => {
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted && !editingSocio) {
+        resetToCleanForm(true);
+      }
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, [editingSocio, resetToCleanForm]);
+
+  const hasFormData = useMemo(() => {
+    if (editingSocio) return false;
+    return Boolean(
+      form.cognome.trim() ||
+        form.nome.trim() ||
+        form.cf.trim() ||
+        form.telefono.trim() ||
+        (form.email.trim().toLowerCase() &&
+          form.email.trim().toLowerCase() !== linkedGoogleEmail) ||
+        birthDateInput.trim() ||
+        genderInput ||
+        birthPlaceInput.trim() ||
+        form.consenso24 ||
+        form.consenso25 ||
+        form.autorizzazioneImmagine ||
+        form.accettoStatuto ||
+        form.accettoPrivacy
+    );
+  }, [
+    editingSocio,
+    form,
+    linkedGoogleEmail,
+    birthDateInput,
+    genderInput,
+    birthPlaceInput,
+  ]);
 
   useEffect(() => {
     const prevEmail = prevLinkedEmailRef.current;
@@ -604,15 +664,7 @@ export function SocioForm({
           ...updatePayload,
           updatedAt: editingSocio.updatedAt,
         };
-        setForm({
-          ...EMPTY_FORM,
-          email: linkedGoogleEmail,
-        });
-        setBirthDateInput('');
-        setGenderInput('');
-        setBirthPlaceInput('');
-        cfAutoComputedRef.current = false;
-        setCfTouched(false);
+        resetToCleanForm(false);
         onSaved(
           `Scheda di ${normalized.cognome} ${normalized.nome} aggiornata correttamente.`,
           updatedSocio
@@ -661,15 +713,7 @@ export function SocioForm({
           submittedByUid: user.uid,
         };
 
-        setForm({
-          ...EMPTY_FORM,
-          email: linkedGoogleEmail,
-        });
-        setBirthDateInput('');
-        setGenderInput('');
-        setBirthPlaceInput('');
-        cfAutoComputedRef.current = false;
-        setCfTouched(false);
+        resetToCleanForm(false);
         onSaved(
           `Tesseramento di ${normalized.cognome} ${normalized.nome} registrato.`,
           newSocio
@@ -903,7 +947,12 @@ export function SocioForm({
               <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 id="admin-quick-search"
+                name={fieldName('quicksearch')}
                 type="search"
+                autoComplete="off"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-form-type="other"
                 value={quickSearchQuery}
                 onFocus={() => void ensureQuickSociLoaded()}
                 onChange={(e) => {
@@ -1015,6 +1064,16 @@ export function SocioForm({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {!editingSocio && hasFormData && (
+              <button
+                type="button"
+                onClick={() => resetToCleanForm(false)}
+                className="inline-flex items-center justify-center gap-1.5 text-xs font-medium text-zinc-200 hover:text-white px-3 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-[#2d3240] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Pulisci modulo
+              </button>
+            )}
             {isAdmin && (
               <button
                 type="button"
@@ -1056,7 +1115,7 @@ export function SocioForm({
           </div>
         )}
 
-        <form onSubmit={handleSubmit} noValidate className="space-y-5">
+        <form onSubmit={handleSubmit} noValidate autoComplete="off" className="space-y-5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label
@@ -1067,7 +1126,13 @@ export function SocioForm({
               </label>
               <input
                 id="cognome"
+                name={fieldName('cognome')}
                 type="text"
+                autoComplete="off"
+                aria-autocomplete="none"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-form-type="other"
                 autoCapitalize="characters"
                 autoCorrect="off"
                 spellCheck={false}
@@ -1106,7 +1171,13 @@ export function SocioForm({
               </label>
               <input
                 id="nome"
+                name={fieldName('nome')}
                 type="text"
+                autoComplete="off"
+                aria-autocomplete="none"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-form-type="other"
                 autoCapitalize="characters"
                 autoCorrect="off"
                 spellCheck={false}
@@ -1156,10 +1227,15 @@ export function SocioForm({
               </div>
               <input
                 id="cf"
+                name={fieldName('cf')}
                 type="text"
                 inputMode="text"
                 autoCapitalize="characters"
                 autoComplete="off"
+                aria-autocomplete="none"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-form-type="other"
                 autoCorrect="off"
                 spellCheck={false}
                 maxLength={24}
@@ -1225,7 +1301,13 @@ export function SocioForm({
               </label>
               <input
                 id="telefono"
+                name={fieldName('telefono')}
                 type="tel"
+                autoComplete="off"
+                aria-autocomplete="none"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-form-type="other"
                 maxLength={MAX_PHONE_LENGTH}
                 value={form.telefono}
                 onChange={(e) => setForm((f) => ({ ...f, telefono: e.target.value }))}
@@ -1251,7 +1333,13 @@ export function SocioForm({
               </label>
               <input
                 id="email"
+                name={fieldName('email')}
                 type="email"
+                autoComplete="off"
+                aria-autocomplete="none"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-form-type="other"
                 maxLength={MAX_EMAIL_LENGTH}
                 value={form.email}
                 onChange={(e) => {
@@ -1310,7 +1398,10 @@ export function SocioForm({
                 </label>
                 <input
                   id="data_registrazione"
+                  name={fieldName('data_registrazione')}
                   type="text"
+                  autoComplete="off"
+                  data-lpignore="true"
                   maxLength={MAX_DATE_STR_LENGTH}
                   value={form.data_registrazione}
                   onChange={(e) =>
@@ -1365,9 +1456,14 @@ export function SocioForm({
                 <div className="relative">
                   <input
                     id="birthDateInput"
+                    name={fieldName('birthDateInput')}
                     type="text"
                     inputMode="numeric"
-                    autoComplete="bday"
+                    autoComplete="off"
+                    aria-autocomplete="none"
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    data-form-type="other"
                     maxLength={10}
                     value={birthDateInput}
                     onChange={(e) => {
@@ -1399,6 +1495,8 @@ export function SocioForm({
                     <Calendar className="w-4 h-4 pointer-events-none" />
                     <input
                       type="date"
+                      name={fieldName('birthDatePicker')}
+                      autoComplete="off"
                       aria-label="Scegli data di nascita dal calendario"
                       min="1900-01-01"
                       max={new Date().toISOString().slice(0, 10)}
@@ -1468,8 +1566,13 @@ export function SocioForm({
                 </label>
                 <input
                   id="birthPlaceInput"
+                  name={fieldName('birthPlaceInput')}
                   type="text"
                   autoComplete="off"
+                  aria-autocomplete="none"
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  data-form-type="other"
                   value={birthPlaceInput}
                   onFocus={() => setShowComuneSuggestions(true)}
                   onBlur={() => {
@@ -1751,7 +1854,9 @@ export function SocioForm({
                     </label>
                     <input
                       id="numeroProgressivo"
+                      name={fieldName('numeroProgressivo')}
                       type="number"
+                      autoComplete="off"
                       min={1}
                       max={1000000}
                       value={form.numeroProgressivo}
@@ -1775,6 +1880,8 @@ export function SocioForm({
                     </label>
                     <select
                       id="categoriaSocio"
+                      name={fieldName('categoriaSocio')}
+                      autoComplete="off"
                       value={form.categoriaSocio}
                       onChange={(e) =>
                         setForm((f) => ({
@@ -1800,7 +1907,10 @@ export function SocioForm({
                     </label>
                     <input
                       id="numeroTessera"
+                      name={fieldName('numeroTessera')}
                       type="text"
+                      autoComplete="off"
+                      data-lpignore="true"
                       maxLength={MAX_TESSERA_NUM_LENGTH}
                       value={form.numeroTessera}
                       onChange={(e) =>
@@ -1822,7 +1932,10 @@ export function SocioForm({
                     </label>
                     <input
                       id="dataAmmissione"
+                      name={fieldName('dataAmmissione')}
                       type="text"
+                      autoComplete="off"
+                      data-lpignore="true"
                       maxLength={MAX_DATE_STR_LENGTH}
                       value={form.dataAmmissione}
                       onChange={(e) =>
@@ -1845,7 +1958,10 @@ export function SocioForm({
                     </label>
                     <input
                       id="estremiDelibera"
+                      name={fieldName('estremiDelibera')}
                       type="text"
+                      autoComplete="off"
+                      data-lpignore="true"
                       maxLength={MAX_DELIBERA_LENGTH}
                       value={form.estremiDelibera}
                       onChange={(e) =>
@@ -1870,7 +1986,10 @@ export function SocioForm({
                     </label>
                     <input
                       id="dataCessazione"
+                      name={fieldName('dataCessazione')}
                       type="text"
+                      autoComplete="off"
+                      data-lpignore="true"
                       maxLength={MAX_DATE_STR_LENGTH}
                       value={form.dataCessazione}
                       onChange={(e) =>
@@ -1893,7 +2012,10 @@ export function SocioForm({
                     </label>
                     <input
                       id="causaCessazione"
+                      name={fieldName('causaCessazione')}
                       type="text"
+                      autoComplete="off"
+                      data-lpignore="true"
                       list="cause-cessazione-list"
                       maxLength={MAX_DELIBERA_LENGTH}
                       value={form.causaCessazione}

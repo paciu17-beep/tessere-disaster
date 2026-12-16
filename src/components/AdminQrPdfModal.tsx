@@ -87,6 +87,12 @@ interface ExtractedQrPreview {
 const MAX_QR_DATA_URL_LENGTH = 195_000;
 const QR_BINARIZE_THRESHOLDS = [150, 185, 115];
 
+function yieldToUi(): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, 0);
+  });
+}
+
 function getReadbackContext2d(
   canvas: HTMLCanvasElement
 ): CanvasRenderingContext2D | null {
@@ -97,6 +103,37 @@ function getReadbackContext2d(
     // Fallback for browsers rejecting context attributes
   }
   return canvas.getContext('2d');
+}
+
+function hasNonWhitePixels(canvas: HTMLCanvasElement): boolean {
+  const ctx = getReadbackContext2d(canvas);
+  if (!ctx) return false;
+  const { width, height } = canvas;
+  if (width === 0 || height === 0) return false;
+  const data = ctx.getImageData(0, 0, width, height).data;
+  for (let i = 0; i < data.length; i += 48) {
+    if (data[i] < 245 || data[i + 1] < 245 || data[i + 2] < 245) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function tileHasContrast(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number
+): boolean {
+  let darkCount = 0;
+  const pixelCount = width * height;
+  const step = Math.max(4, Math.floor(pixelCount / 3600)) * 4;
+  for (let i = 0; i < data.length; i += step) {
+    if (data[i] + data[i + 1] + data[i + 2] < 570) {
+      darkCount++;
+      if (darkCount >= 10) return true;
+    }
+  }
+  return false;
 }
 
 function fitDataUrlWithinLimit(canvas: HTMLCanvasElement): string {
@@ -125,9 +162,13 @@ function fitDataUrlWithinLimit(canvas: HTMLCanvasElement): string {
 
 type QrScanHit = ReturnType<typeof jsQR>;
 
-function scanImageDataForQr(imgData: ImageData): QrScanHit {
+function scanImageDataForQr(
+  imgData: ImageData,
+  thresholds: number[] = QR_BINARIZE_THRESHOLDS
+): QrScanHit {
   const { data, width, height } = imgData;
   if (width === 0 || height === 0) return null;
+  if (!tileHasContrast(data, width, height)) return null;
 
   const direct = jsQR(data, width, height, {
     inversionAttempts: 'attemptBoth',
@@ -137,7 +178,47 @@ function scanImageDataForQr(imgData: ImageData): QrScanHit {
   }
 
   const binarized = new Uint8ClampedArray(data.length);
-  for (const threshold of QR_BINARIZE_THRESHOLDS) {
+  for (const threshold of thresholds) {
+    for (let i = 0; i < data.length; i += 4) {
+      const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      const v = lum < threshold ? 0 : 255;
+      binarized[i] = v;
+      binarized[i + 1] = v;
+      binarized[i + 2] = v;
+      binarized[i + 3] = 255;
+    }
+    const passHit = jsQR(binarized, width, height, {
+      inversionAttempts: 'attemptBoth',
+    });
+    if (passHit?.data) {
+      return passHit;
+    }
+  }
+
+  return null;
+}
+
+async function scanImageDataForQrAsync(
+  imgData: ImageData,
+  thresholds: number[],
+  shouldAbort: () => boolean
+): Promise<QrScanHit> {
+  const { data, width, height } = imgData;
+  if (width === 0 || height === 0 || shouldAbort()) return null;
+  if (!tileHasContrast(data, width, height)) return null;
+
+  const direct = jsQR(data, width, height, {
+    inversionAttempts: 'attemptBoth',
+  });
+  if (direct?.data) {
+    return direct;
+  }
+
+  const binarized = new Uint8ClampedArray(data.length);
+  for (const threshold of thresholds) {
+    await yieldToUi();
+    if (shouldAbort()) return null;
+
     for (let i = 0; i < data.length; i += 4) {
       const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
       const v = lum < threshold ? 0 : 255;
@@ -227,17 +308,20 @@ function normalizedRectFromQrLocation(
   };
 }
 
-function findQrOnCanvasWithTiles(
-  sourceCanvas: HTMLCanvasElement
-): { data: string; rect: NormalizedRect } | null {
+async function findQrOnCanvasWithTilesAsync(
+  sourceCanvas: HTMLCanvasElement,
+  thresholds: number[],
+  shouldAbort: () => boolean
+): Promise<{ data: string; rect: NormalizedRect } | null> {
   const srcCtx = getReadbackContext2d(sourceCanvas);
-  if (!srcCtx) return null;
+  if (!srcCtx || shouldAbort()) return null;
   const { width, height } = sourceCanvas;
   if (width < 20 || height < 20) return null;
 
   // 1. Full-canvas multi-threshold scan
   const fullImg = srcCtx.getImageData(0, 0, width, height);
-  const fullHit = scanImageDataForQr(fullImg);
+  const fullHit = await scanImageDataForQrAsync(fullImg, thresholds, shouldAbort);
+  if (shouldAbort()) return null;
   if (fullHit?.data) {
     return {
       data: fullHit.data,
@@ -247,16 +331,13 @@ function findQrOnCanvasWithTiles(
 
   // 2. Overlapping sub-region scans isolate small QRs from surrounding text/barcodes
   const tileRegions: Array<{ rx: number; ry: number; rw: number; rh: number }> = [
-    // Center crop
     { rx: 0.22, ry: 0.22, rw: 0.56, rh: 0.56 },
   ];
-  // 2x2 overlapping quadrants
   for (const ry of [0, 0.38]) {
     for (const rx of [0, 0.38]) {
       tileRegions.push({ rx, ry, rw: 0.62, rh: 0.62 });
     }
   }
-  // 3x3 overlapping tiles
   for (const ry of [0, 0.27, 0.54]) {
     for (const rx of [0, 0.27, 0.54]) {
       tileRegions.push({ rx, ry, rw: 0.46, rh: 0.46 });
@@ -269,6 +350,9 @@ function findQrOnCanvasWithTiles(
 
   try {
     for (const region of tileRegions) {
+      await yieldToUi();
+      if (shouldAbort()) return null;
+
       const sx = Math.max(0, Math.floor(region.rx * width));
       const sy = Math.max(0, Math.floor(region.ry * height));
       const sw = Math.min(width - sx, Math.ceil(region.rw * width));
@@ -281,7 +365,12 @@ function findQrOnCanvasWithTiles(
       }
       tileCtx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
       const tileImg = tileCtx.getImageData(0, 0, sw, sh);
-      const tileHit = scanImageDataForQr(tileImg);
+      const tileHit = await scanImageDataForQrAsync(
+        tileImg,
+        thresholds,
+        shouldAbort
+      );
+      if (shouldAbort()) return null;
       if (tileHit?.data) {
         return {
           data: tileHit.data,
@@ -322,6 +411,9 @@ export function AdminQrPdfModal({
   const progEditedRef = useRef<boolean>(false);
   const detectEpochRef = useRef<number>(0);
   const manualSelectionRef = useRef<boolean>(false);
+  const loadSeqRef = useRef<number>(0);
+  const loadedFileRef = useRef<File | null>(null);
+  const compatModeRef = useRef<'compat' | 'hybrid'>('compat');
 
   const hasExistingProgressivo =
     typeof socio.numeroProgressivo === 'number' &&
@@ -329,6 +421,7 @@ export function AdminQrPdfModal({
     socio.numeroProgressivo >= 1;
 
   const [pdfFileName, setPdfFileName] = useState<string>('');
+  const [docVersion, setDocVersion] = useState<number>(0);
   const [numPages, setNumPages] = useState<number>(0);
   const [pageNumber, setPageNumber] = useState<number>(1);
   const [pageInput, setPageInput] = useState<string>('1');
@@ -403,59 +496,76 @@ export function AdminQrPdfModal({
     };
   }, [hasExistingProgressivo, suggestedProgressivo]);
 
-  const loadPdfFromFile = useCallback(async (file: File) => {
-    detectEpochRef.current += 1;
-    manualSelectionRef.current = false;
-    setPdfError(null);
-    setLoadingPdf(true);
-    setDetectingQr(false);
-    setSelection(null);
-    setPreview(null);
+  const loadPdfFromFile = useCallback(
+    async (file: File, modeOverride?: 'compat' | 'hybrid') => {
+      const mySeq = ++loadSeqRef.current;
+      loadedFileRef.current = file;
+      compatModeRef.current = modeOverride || 'compat';
+      detectEpochRef.current += 1;
+      manualSelectionRef.current = false;
+      setPdfError(null);
+      setLoadingPdf(true);
+      setDetectingQr(false);
+      setSelection(null);
+      setPreview(null);
 
-    try {
-      renderTaskRef.current?.cancel();
-    } catch {
-      // Ignore cancel error
-    }
-    if (pdfLoadingTaskRef.current) {
       try {
-        await pdfLoadingTaskRef.current.destroy();
+        renderTaskRef.current?.cancel();
       } catch {
-        // Ignore cleanup error
+        // Ignore cancel error
       }
-      pdfLoadingTaskRef.current = null;
-    }
-    pdfDocRef.current = null;
-
-    try {
-      const rawBytes = await readFileAsUint8Array(file);
-      if (rawBytes.byteLength === 0) {
-        throw new Error('Il file selezionato è vuoto (0 byte).');
-      }
-
-      const openWithCompatWorker = async (bytes: Uint8Array) => {
-        await ensureMainThreadPdfWorker();
-        const compatTask = pdfjsLib.getDocument({
-          data: bytes,
-          useWasm: false,
-          enableHWA: false,
-          disableWorkerRendering: true,
-          isOffscreenCanvasSupported: false,
-          isImageDecoderSupported: false,
-        });
-        pdfLoadingTaskRef.current = compatTask;
-        return compatTask.promise;
-      };
-
-      let loadedDoc: pdfjsLib.PDFDocumentProxy;
-      if (isLegacyWindowsOrBrowser()) {
-        loadedDoc = await openWithCompatWorker(rawBytes.slice());
-      } else {
-        const primaryTask = pdfjsLib.getDocument({ data: rawBytes.slice() });
-        pdfLoadingTaskRef.current = primaryTask;
+      if (pdfLoadingTaskRef.current) {
         try {
-          loadedDoc = await primaryTask.promise;
-        } catch (primaryErr) {
+          await pdfLoadingTaskRef.current.destroy();
+        } catch {
+          // Ignore cleanup error
+        }
+        if (loadSeqRef.current !== mySeq) return;
+        pdfLoadingTaskRef.current = null;
+      }
+      pdfDocRef.current = null;
+
+      try {
+        const rawBytes = await readFileAsUint8Array(file);
+        if (loadSeqRef.current !== mySeq) return;
+        if (rawBytes.byteLength === 0) {
+          throw new Error('Il file selezionato è vuoto (0 byte).');
+        }
+
+        const openWithCompatWorker = async (
+          bytes: Uint8Array,
+          mode: 'compat' | 'hybrid'
+        ) => {
+          await ensureMainThreadPdfWorker();
+          if (loadSeqRef.current !== mySeq) {
+            throw new Error('SUPERSEDED');
+          }
+          const compatTask = pdfjsLib.getDocument({
+            data: bytes,
+            useWasm: mode === 'hybrid' && typeof WebAssembly === 'object',
+            enableHWA: false,
+            disableWorkerRendering: true,
+            isOffscreenCanvasSupported:
+              mode === 'hybrid' && typeof OffscreenCanvas !== 'undefined',
+            isImageDecoderSupported:
+              mode === 'hybrid' && typeof ImageDecoder !== 'undefined',
+          });
+          pdfLoadingTaskRef.current = compatTask;
+          return compatTask.promise;
+        };
+
+        let loadedDoc: pdfjsLib.PDFDocumentProxy;
+        if (modeOverride) {
+          loadedDoc = await openWithCompatWorker(rawBytes.slice(), modeOverride);
+        } else if (isLegacyWindowsOrBrowser()) {
+          loadedDoc = await openWithCompatWorker(rawBytes.slice(), 'compat');
+        } else {
+          const primaryTask = pdfjsLib.getDocument({ data: rawBytes.slice() });
+          pdfLoadingTaskRef.current = primaryTask;
+          try {
+            loadedDoc = await primaryTask.promise;
+          } catch (primaryErr) {
+          if (loadSeqRef.current !== mySeq) return;
           const isPasswordErr =
             typeof primaryErr === 'object' &&
             primaryErr !== null &&
@@ -469,8 +579,18 @@ export function AdminQrPdfModal({
           } catch {
             // Ignore cleanup error before fallback retry
           }
-          loadedDoc = await openWithCompatWorker(rawBytes.slice());
+          if (loadSeqRef.current !== mySeq) return;
+          loadedDoc = await openWithCompatWorker(rawBytes.slice(), 'compat');
         }
+      }
+
+      if (loadSeqRef.current !== mySeq) {
+        try {
+          await loadedDoc.cleanup();
+        } catch {
+          // Ignore stale doc cleanup
+        }
+        return;
       }
 
       pdfDocRef.current = loadedDoc;
@@ -478,7 +598,11 @@ export function AdminQrPdfModal({
       setNumPages(loadedDoc.numPages);
       setPageNumber(1);
       setPageInput('1');
+      setDocVersion((v) => v + 1);
     } catch (err) {
+      if (loadSeqRef.current !== mySeq) return;
+      if (err instanceof Error && err.message === 'SUPERSEDED') return;
+
       const errName =
         typeof err === 'object' && err !== null && 'name' in err
           ? String((err as { name?: unknown }).name || '')
@@ -508,15 +632,22 @@ export function AdminQrPdfModal({
       setNumPages(0);
       setPdfFileName('');
     } finally {
-      setLoadingPdf(false);
+      if (loadSeqRef.current === mySeq) {
+        setLoadingPdf(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    if (cachedPdfFile) {
+    if (cachedPdfFile && cachedPdfFile !== loadedFileRef.current) {
       void loadPdfFromFile(cachedPdfFile);
     }
+  }, [cachedPdfFile, loadPdfFromFile]);
+
+  useEffect(() => {
     return () => {
+      loadSeqRef.current += 1;
+      detectEpochRef.current += 1;
       try {
         renderTaskRef.current?.cancel();
       } catch {
@@ -528,7 +659,7 @@ export function AdminQrPdfModal({
       }
       pdfDocRef.current = null;
     };
-  }, [cachedPdfFile, loadPdfFromFile]);
+  }, []);
 
   const extractSelectionFromCanvas = useCallback(
     async (
@@ -701,21 +832,34 @@ export function AdminQrPdfModal({
         return;
       }
 
+      const shouldAbort = () => detectEpochRef.current !== expectedEpoch;
+      const thresholds = silentIfNotFound ? [150] : [150, 185, 115];
+
       setDetectingQr(true);
       if (!silentIfNotFound) {
         setPdfError(null);
       }
 
       try {
-        // Yield briefly so the UI renders the page/spinner smoothly on older PCs
-        await new Promise<void>((resolve) => {
-          window.setTimeout(resolve, 16);
-        });
-        if (detectEpochRef.current !== expectedEpoch) return;
+        await yieldToUi();
+        if (shouldAbort()) return;
 
-        const displayMatch = findQrOnCanvasWithTiles(displayCanvas);
+        if (!hasNonWhitePixels(displayCanvas)) {
+          if (!silentIfNotFound) {
+            setPdfError(
+              'La pagina PDF visualizzata risulta vuota: impossibile rilevare il QR Code.'
+            );
+          }
+          return;
+        }
+
+        const displayMatch = await findQrOnCanvasWithTilesAsync(
+          displayCanvas,
+          thresholds,
+          shouldAbort
+        );
+        if (shouldAbort()) return;
         if (displayMatch) {
-          if (detectEpochRef.current !== expectedEpoch) return;
           setSelection(displayMatch.rect);
           await extractSelectionFromCanvas(
             displayMatch.rect,
@@ -725,18 +869,18 @@ export function AdminQrPdfModal({
           return;
         }
 
-        // High-DPI offscreen PDF render for small/dense QR codes (e.g. ACSI A4 sheets)
+        // High-DPI offscreen PDF render capped at 1750px to avoid Win7 CPU freezes
         const pdfDoc = pdfDocRef.current;
         if (pdfDoc && pageNumber >= 1 && pageNumber <= numPages) {
           const page = await pdfDoc.getPage(pageNumber);
-          if (detectEpochRef.current !== expectedEpoch) return;
+          if (shouldAbort()) return;
 
           const baseViewport = page.getViewport({ scale: 1 });
           const hiResScale = Math.min(
-            4.0,
+            3.2,
             Math.max(
-              2.6,
-              2400 / Math.max(1, Math.max(baseViewport.width, baseViewport.height))
+              2.0,
+              1750 / Math.max(1, Math.max(baseViewport.width, baseViewport.height))
             )
           );
           const hiViewport = page.getViewport({ scale: hiResScale });
@@ -755,11 +899,15 @@ export function AdminQrPdfModal({
                 viewport: hiViewport,
               }).promise;
 
-              if (detectEpochRef.current !== expectedEpoch) return;
+              if (shouldAbort()) return;
 
-              const hiMatch = findQrOnCanvasWithTiles(hiCanvas);
+              const hiMatch = await findQrOnCanvasWithTilesAsync(
+                hiCanvas,
+                thresholds,
+                shouldAbort
+              );
+              if (shouldAbort()) return;
               if (hiMatch) {
-                if (detectEpochRef.current !== expectedEpoch) return;
                 setSelection(hiMatch.rect);
                 await extractSelectionFromCanvas(
                   hiMatch.rect,
@@ -775,19 +923,19 @@ export function AdminQrPdfModal({
           }
         }
 
-        if (detectEpochRef.current === expectedEpoch && !silentIfNotFound) {
+        if (!shouldAbort() && !silentIfNotFound) {
           setPdfError(
             'Nessun QR Code rilevato automaticamente su questa pagina. Trascina un riquadro direttamente intorno al QR Code desiderato.'
           );
         }
       } catch {
-        if (detectEpochRef.current === expectedEpoch && !silentIfNotFound) {
+        if (!shouldAbort() && !silentIfNotFound) {
           setPdfError(
             'Impossibile completare il rilevamento automatico su questa pagina. Trascina un riquadro direttamente intorno al QR Code desiderato.'
           );
         }
       } finally {
-        if (detectEpochRef.current === expectedEpoch) {
+        if (!shouldAbort()) {
           setDetectingQr(false);
         }
       }
@@ -851,21 +999,32 @@ export function AdminQrPdfModal({
 
     if (
       renderedCleanly &&
-      !manualSelectionRef.current &&
-      detectEpochRef.current === renderEpoch
+      detectEpochRef.current === renderEpoch &&
+      !hasNonWhitePixels(canvas)
     ) {
-      void detectQrOnPage({
-        silentIfNotFound: true,
-        expectedEpoch: renderEpoch,
-      });
+      if (
+        compatModeRef.current === 'compat' &&
+        loadedFileRef.current &&
+        (typeof OffscreenCanvas !== 'undefined' ||
+          typeof WebAssembly === 'object')
+      ) {
+        void loadPdfFromFile(loadedFileRef.current, 'hybrid');
+        return;
+      }
+      setPdfError(
+        'La pagina PDF risulta vuota su questo browser. Prova a usare lo zoom o a caricare un altro file PDF.'
+      );
+      return;
     }
-  }, [detectQrOnPage, numPages, pageNumber, zoom]);
+
+    // PDF opens directly for manual QR selection without heavy automatic page scanning
+  }, [loadPdfFromFile, numPages, pageNumber, zoom]);
 
   useEffect(() => {
-    if (numPages > 0) {
+    if (docVersion > 0 && numPages > 0) {
       void renderCurrentPage();
     }
-  }, [numPages, renderCurrentPage]);
+  }, [docVersion, numPages, renderCurrentPage]);
 
   const handleAutoDetectOnPage = async () => {
     manualSelectionRef.current = false;
@@ -894,7 +1053,11 @@ export function AdminQrPdfModal({
     detectEpochRef.current += 1;
     manualSelectionRef.current = true;
     setDetectingQr(false);
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore pointer capture errors on older drivers
+    }
     setDragOrigin(pt);
     setSelection({ x: pt.x, y: pt.y, w: 0, h: 0 });
     setPdfError(null);
@@ -914,8 +1077,12 @@ export function AdminQrPdfModal({
 
   const handlePointerUp = async (e: React.PointerEvent<HTMLDivElement>) => {
     if (!dragOrigin) return;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore pointer capture release errors
     }
     const pt = getRelativePoint(e);
     const finalRect: NormalizedRect | null = pt
@@ -964,6 +1131,7 @@ export function AdminQrPdfModal({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    loadedFileRef.current = file;
     onCachePdfFile(file);
     void loadPdfFromFile(file);
   };
@@ -1122,19 +1290,19 @@ export function AdminQrPdfModal({
         </div>
 
         {/* Body */}
-        <div className="overflow-y-auto flex-1 p-4 sm:p-6 space-y-4">
+        <div className="overflow-y-auto flex-1 p-4 sm:p-5 space-y-3">
           {/* Current assigned QR status */}
-          <div className="bg-[#0e1015] border border-[#272b36] rounded-lg p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
+          <div className="bg-[#0e1015] border border-[#272b36] rounded-lg px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
               {socio.tesseraQrImage ? (
                 <img
                   src={socio.tesseraQrImage}
                   alt={`QR Code attuale ${socio.cognome} ${socio.nome}`}
-                  className="w-12 h-12 rounded bg-white p-1 object-contain shrink-0"
+                  className="w-9 h-9 rounded bg-white p-0.5 object-contain shrink-0"
                 />
               ) : (
-                <div className="w-12 h-12 rounded bg-[#171a21] border border-[#272b36] flex items-center justify-center shrink-0">
-                  <QrCode className="w-5 h-5 text-zinc-500" />
+                <div className="w-9 h-9 rounded bg-[#171a21] border border-[#272b36] flex items-center justify-center shrink-0">
+                  <QrCode className="w-4 h-4 text-zinc-500" />
                 </div>
               )}
               <div className="min-w-0">
@@ -1148,10 +1316,10 @@ export function AdminQrPdfModal({
                     <span>Nessun QR Code ancora assegnato alla tessera</span>
                   )}
                 </div>
-                <p className="text-xs text-zinc-400 truncate mt-0.5">
+                <p className="text-[11px] text-zinc-400 truncate">
                   {socio.tesseraQrText
                     ? `Contenuto: ${socio.tesseraQrText}`
-                    : 'Carica un file PDF, scegli la pagina e seleziona il QR Code per aggiornare la tessera del socio.'}
+                    : 'Carica il PDF, trascina un riquadro intorno al QR Code e salva.'}
                 </p>
               </div>
             </div>
@@ -1334,12 +1502,14 @@ export function AdminQrPdfModal({
                   )}
                 </div>
 
-                <div className="bg-[#0e1015] border border-[#272b36] rounded-lg p-3 overflow-auto max-h-[50vh] flex justify-center">
+                <div className="bg-[#0e1015] border border-[#272b36] rounded-lg p-3 overflow-auto min-h-[260px] max-h-[58vh] flex justify-center items-start">
                   <div
                     onPointerDown={handlePointerDown}
                     onPointerMove={handlePointerMove}
                     onPointerUp={(e) => void handlePointerUp(e)}
-                    className="relative inline-block touch-none select-none cursor-crosshair shrink-0"
+                    className={`relative inline-block touch-none select-none cursor-crosshair shrink-0 ${
+                      zoom <= 1 ? 'max-w-full' : ''
+                    }`}
                   >
                     <canvas
                       ref={pageCanvasRef}

@@ -9,6 +9,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import {
+  ArrowRight,
   Calendar,
   CheckCircle2,
   Chrome,
@@ -17,6 +18,7 @@ import {
   LogIn,
   Pencil,
   RefreshCw,
+  Search,
   X,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
@@ -52,6 +54,9 @@ interface SocioFormProps {
   signingIn?: boolean;
   associationSettings: AssociationSettings;
   editingSocio: Socio | null;
+  adminSociList?: Socio[];
+  onEnsureAdminSoci?: () => Promise<Socio[]>;
+  onOpenSocioCard?: (socio: Socio) => void;
   onCancelEdit: () => void;
   onSaved: (message: string, savedSocio?: Socio) => void;
   onNotify: (message: string) => void;
@@ -128,6 +133,9 @@ export function SocioForm({
   signingIn = false,
   associationSettings,
   editingSocio,
+  adminSociList = [],
+  onEnsureAdminSoci,
+  onOpenSocioCard,
   onCancelEdit,
   onSaved,
   onNotify,
@@ -162,12 +170,82 @@ export function SocioForm({
   const [feeError, setFeeError] = useState<string | null>(null);
   const [savingFee, setSavingFee] = useState(false);
 
+  const [quickSearchQuery, setQuickSearchQuery] = useState('');
+  const [quickSociPool, setQuickSociPool] = useState<Socio[]>([]);
+  const [loadingQuickSearch, setLoadingQuickSearch] = useState(false);
+  const quickSearchLoadedRef = useRef(false);
+
   useEffect(() => {
     if (!editingFee) {
       setDraftYear(String(associationSettings.annoTesseramento));
       setDraftCost(associationSettings.costoTessera.toFixed(2));
     }
   }, [associationSettings, editingFee]);
+
+  useEffect(() => {
+    if (!isAdmin) {
+      setQuickSearchQuery('');
+      setQuickSociPool([]);
+      quickSearchLoadedRef.current = false;
+    }
+  }, [isAdmin]);
+
+  const effectiveQuickSoci = useMemo(
+    () =>
+      adminSociList.length >= quickSociPool.length
+        ? adminSociList
+        : quickSociPool,
+    [adminSociList, quickSociPool]
+  );
+
+  const ensureQuickSociLoaded = async () => {
+    if (!isAdmin || !onEnsureAdminSoci || quickSearchLoadedRef.current) return;
+    quickSearchLoadedRef.current = true;
+    setLoadingQuickSearch(true);
+    try {
+      const loaded = await onEnsureAdminSoci();
+      setQuickSociPool(loaded);
+    } catch {
+      quickSearchLoadedRef.current = false;
+    } finally {
+      setLoadingQuickSearch(false);
+    }
+  };
+
+  const quickSearchResults = useMemo(() => {
+    const tokens = quickSearchQuery
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (tokens.length === 0) {
+      return { total: 0, items: [] as Socio[] };
+    }
+    const matches = effectiveQuickSoci.filter((s) => {
+      const haystack = [
+        s.cognome,
+        s.nome,
+        s.cf,
+        s.email,
+        s.telefono,
+        s.numeroTessera,
+        typeof s.numeroProgressivo === 'number' ? `#${s.numeroProgressivo}` : '',
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return tokens.every((tok) => haystack.includes(tok));
+    });
+    matches.sort((a, b) => {
+      const cognomeCmp = (a.cognome || '').localeCompare(b.cognome || '', 'it');
+      if (cognomeCmp !== 0) return cognomeCmp;
+      return (a.nome || '').localeCompare(b.nome || '', 'it');
+    });
+    return {
+      total: matches.length,
+      items: matches.slice(0, 10),
+    };
+  }, [quickSearchQuery, effectiveQuickSoci]);
 
   const cfCleaned = form.cf.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
   const liveCfError =
@@ -610,8 +688,9 @@ export function SocioForm({
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-[380px_1fr] xl:grid-cols-[410px_1fr] gap-6 xl:gap-8 items-start">
-      {/* Left column: Unified single-elevation association summary & legal disclosures */}
-      <aside className="bg-[#171a21] border border-[#272b36] rounded-xl p-5 sm:p-6 divide-y divide-[#272b36]">
+      {/* Left column: Association summary, legal disclosures & PC-only admin quick search */}
+      <div className="space-y-6">
+        <aside className="bg-[#171a21] border border-[#272b36] rounded-xl p-5 sm:p-6 divide-y divide-[#272b36]">
         <div className="pb-5 space-y-4">
           <div className="space-y-1">
             <p className="text-xs font-medium text-amber-400 tracking-wide">
@@ -804,6 +883,123 @@ export function SocioForm({
           </p>
         </div>
       </aside>
+
+        {isAdmin && onOpenSocioCard && (
+          <section
+            aria-label="Ricerca rapida soci"
+            className="hidden lg:block bg-[#171a21] border border-[#272b36] rounded-xl p-5 space-y-3.5"
+          >
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+                <Search className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>Ricerca rapida soci</span>
+              </div>
+              <p className="text-xs text-zinc-400">
+                Cerca un tesserato e apri direttamente la sua scheda.
+              </p>
+            </div>
+
+            <div className="relative">
+              <Search className="w-4 h-4 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                id="admin-quick-search"
+                type="search"
+                value={quickSearchQuery}
+                onFocus={() => void ensureQuickSociLoaded()}
+                onChange={(e) => {
+                  setQuickSearchQuery(e.target.value);
+                  void ensureQuickSociLoaded();
+                }}
+                placeholder="Cognome, nome, CF, n. tessera..."
+                aria-label="Cerca socio per aprire la scheda"
+                className="w-full pl-9 pr-8 py-2 bg-[#0e1015] border border-[#2d3240] rounded-lg text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500 transition-colors"
+              />
+              {quickSearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setQuickSearchQuery('')}
+                  aria-label="Pulisci ricerca socio"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {loadingQuickSearch && (
+              <div className="flex items-center gap-2 text-xs text-zinc-400 py-1">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
+                <span>Caricamento elenco soci...</span>
+              </div>
+            )}
+
+            {quickSearchQuery.trim().length > 0 && !loadingQuickSearch && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                  <span>
+                    {quickSearchResults.total === 0
+                      ? 'Nessun socio trovato'
+                      : quickSearchResults.total > quickSearchResults.items.length
+                      ? `Mostrati ${quickSearchResults.items.length} di ${quickSearchResults.total} risultati`
+                      : `${quickSearchResults.total} ${
+                          quickSearchResults.total === 1 ? 'risultato' : 'risultati'
+                        }`}
+                  </span>
+                </div>
+
+                {quickSearchResults.items.length > 0 && (
+                  <div className="max-h-[320px] overflow-y-auto divide-y divide-[#272b36] border border-[#272b36] rounded-lg bg-[#0e1015]">
+                    {quickSearchResults.items.map((s) => {
+                      const isCurrent = editingSocio?.id === s.id;
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => onOpenSocioCard(s)}
+                          className={`w-full px-3 py-2.5 text-left flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
+                            isCurrent
+                              ? 'bg-amber-500/15'
+                              : 'hover:bg-zinc-800/70'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100 truncate">
+                              {typeof s.numeroProgressivo === 'number' && (
+                                <span className="font-mono text-amber-400 tabular-nums shrink-0">
+                                  #{s.numeroProgressivo}
+                                </span>
+                              )}
+                              <span className="truncate">
+                                {s.cognome}{' '}
+                                <span className="font-normal text-zinc-300">
+                                  {s.nome}
+                                </span>
+                              </span>
+                            </div>
+                            <div className="mt-0.5 font-mono text-[11px] text-zinc-400 tabular-nums truncate">
+                              {s.cf}
+                              {s.numeroTessera ? ` · T.${s.numeroTessera}` : ''}
+                            </div>
+                          </div>
+
+                          <span
+                            className={`inline-flex items-center gap-1 text-[11px] font-medium shrink-0 ${
+                              isCurrent ? 'text-amber-300' : 'text-amber-400'
+                            }`}
+                          >
+                            <span>{isCurrent ? 'Aperta' : 'Apri scheda'}</span>
+                            <ArrowRight className="w-3 h-3" />
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+      </div>
 
       {/* Right column: Controlled Registration Form */}
       <section className="bg-[#171a21] border border-[#272b36] rounded-xl p-5 sm:p-7 space-y-6">

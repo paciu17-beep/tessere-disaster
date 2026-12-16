@@ -63,6 +63,7 @@ export default function App() {
   const [editingSocio, setEditingSocio] = useState<Socio | null>(null);
 
   const [soci, setSoci] = useState<Socio[]>([]);
+  const [adminQuickSoci, setAdminQuickSoci] = useState<Socio[] | null>(null);
   const [loadingSoci, setLoadingSoci] = useState(false);
   const [sociError, setSociError] = useState<string | null>(null);
   const [loadedLimit, setLoadedLimit] = useState<number | null>(INITIAL_ADMIN_LIMIT);
@@ -308,6 +309,15 @@ export default function App() {
     }
   }, [admin, loadedLimit, totalSociCount, soci]);
 
+  const ensureAdminQuickSoci = useCallback(async (): Promise<Socio[]> => {
+    if (!admin || !user?.emailVerified) return [];
+    if (loadedLimit === null && soci.length > 0) return soci;
+    if (adminQuickSoci) return adminQuickSoci;
+    const all = await fetchAllSociForExport();
+    setAdminQuickSoci(all);
+    return all;
+  }, [admin, user, loadedLimit, soci, adminQuickSoci, fetchAllSociForExport]);
+
   const lookupSocioByCf = useCallback(
     async (cf: string): Promise<Socio[]> => {
       if (!admin || !user?.emailVerified) return [];
@@ -378,6 +388,7 @@ export default function App() {
   const handleSignOut = async () => {
     setAuthError(null);
     setEditingSocio(null);
+    setAdminQuickSoci(null);
     setSubmittedReceipt(null);
     setToast(null);
     setActiveTab('form');
@@ -393,6 +404,15 @@ export default function App() {
   const handleSaved = (message: string, savedSocio?: Socio) => {
     const wasEditing = Boolean(editingSocio);
     setEditingSocio(null);
+    if (savedSocio) {
+      setAdminQuickSoci((prev) => {
+        if (!prev) return prev;
+        const exists = prev.some((item) => item.id === savedSocio.id);
+        return exists
+          ? prev.map((item) => (item.id === savedSocio.id ? savedSocio : item))
+          : [savedSocio, ...prev];
+      });
+    }
     if (!wasEditing && savedSocio) {
       setToast(null);
       setSubmittedReceipt(savedSocio);
@@ -758,6 +778,13 @@ export default function App() {
             signingIn={signingIn}
             associationSettings={associationSettings}
             editingSocio={editingSocio}
+            adminSociList={
+              loadedLimit === null && soci.length > 0
+                ? soci
+                : adminQuickSoci ?? soci
+            }
+            onEnsureAdminSoci={ensureAdminQuickSoci}
+            onOpenSocioCard={handleEditSocio}
             onCancelEdit={() => setEditingSocio(null)}
             onSaved={handleSaved}
             onNotify={(message) => setToast({ message })}

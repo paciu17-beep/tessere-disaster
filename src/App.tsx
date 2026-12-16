@@ -9,6 +9,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  Timestamp,
   where,
 } from 'firebase/firestore';
 import {
@@ -51,6 +52,98 @@ function formatQuota(amount: number): string {
   return Number.isInteger(amount)
     ? `${amount}€`
     : `${amount.toFixed(2).replace('.', ',')}€`;
+}
+
+const LOADED_LIMIT_STORAGE_PREFIX = 'disaster_admin_loaded_limit_v1_';
+const SOCI_CACHE_STORAGE_PREFIX = 'disaster_soci_cache_v1_';
+
+interface CachedSocioRecord extends Omit<Socio, 'createdAt' | 'updatedAt'> {
+  createdAtMs?: number | null;
+  updatedAtMs?: number | null;
+}
+
+function readSavedLoadedLimit(uid: string): number | null {
+  try {
+    const raw = window.localStorage.getItem(`${LOADED_LIMIT_STORAGE_PREFIX}${uid}`);
+    if (raw === 'all') return null;
+    if (raw) {
+      const parsed = Number(raw);
+      if (Number.isInteger(parsed) && parsed >= INITIAL_ADMIN_LIMIT) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return INITIAL_ADMIN_LIMIT;
+}
+
+function saveLoadedLimitPref(uid: string, value: number | null): void {
+  try {
+    window.localStorage.setItem(
+      `${LOADED_LIMIT_STORAGE_PREFIX}${uid}`,
+      value === null ? 'all' : String(value)
+    );
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+function readCachedSoci(uid: string): Socio[] {
+  try {
+    const raw = window.localStorage.getItem(`${SOCI_CACHE_STORAGE_PREFIX}${uid}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is CachedSocioRecord => Boolean(item && typeof item.id === 'string'))
+      .map((item) => {
+        const { createdAtMs, updatedAtMs, ...rest } = item;
+        return {
+          ...rest,
+          createdAt:
+            typeof createdAtMs === 'number' ? Timestamp.fromMillis(createdAtMs) : null,
+          updatedAt:
+            typeof updatedAtMs === 'number' ? Timestamp.fromMillis(updatedAtMs) : null,
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedSoci(uid: string, items: Socio[]): void {
+  try {
+    const key = `${SOCI_CACHE_STORAGE_PREFIX}${uid}`;
+    const serialize = (stripQr: boolean): string =>
+      JSON.stringify(
+        items.map((s) => {
+          const { createdAt, updatedAt, tesseraQrImage, ...rest } = s;
+          return {
+            ...rest,
+            ...(!stripQr && tesseraQrImage ? { tesseraQrImage } : {}),
+            createdAtMs: createdAt?.toMillis?.() ?? null,
+            updatedAtMs: updatedAt?.toMillis?.() ?? null,
+          };
+        })
+      );
+    try {
+      window.localStorage.setItem(key, serialize(false));
+    } catch {
+      window.localStorage.setItem(key, serialize(true));
+    }
+  } catch {
+    // Ignore quota or private mode errors
+  }
+}
+
+function clearUserSociCache(uid: string): void {
+  try {
+    window.localStorage.removeItem(`${SOCI_CACHE_STORAGE_PREFIX}${uid}`);
+    window.localStorage.removeItem(`${LOADED_LIMIT_STORAGE_PREFIX}${uid}`);
+  } catch {
+    // Ignore storage removal errors
+  }
 }
 
 export default function App() {
@@ -108,6 +201,23 @@ export default function App() {
       setExpiryBannerDismissed(false);
       if (firebaseUser) {
         setAuthError(null);
+        if (firebaseUser.emailVerified) {
+          if (isUserAdmin(firebaseUser)) {
+            setLoadedLimit(readSavedLoadedLimit(firebaseUser.uid));
+          } else {
+            setLoadedLimit(INITIAL_ADMIN_LIMIT);
+          }
+          const cached = readCachedSoci(firebaseUser.uid);
+          if (cached.length > 0) {
+            setSoci(cached);
+            setLoadingSoci(false);
+          }
+        }
+      } else {
+        setSoci([]);
+        setAdminQuickSoci(null);
+        setTotalSociCount(null);
+        setLoadedLimit(INITIAL_ADMIN_LIMIT);
       }
       setAuthReady(true);
     });
@@ -154,17 +264,14 @@ export default function App() {
   }, [authReady, user, admin]);
 
   useEffect(() => {
-    if ((activeTab === 'archivio' || activeTab === 'libroSoci') && admin) {
+    if (admin && authReady && user?.emailVerified) {
       void refreshTotalSociCount();
     }
-  }, [activeTab, admin, refreshTotalSociCount]);
+  }, [activeTab, admin, authReady, user, refreshTotalSociCount]);
 
   useEffect(() => {
     const shouldLoadForUser =
-      authReady &&
-      Boolean(user) &&
-      Boolean(user?.emailVerified) &&
-      (!admin || activeTab === 'archivio' || activeTab === 'libroSoci');
+      authReady && Boolean(user) && Boolean(user?.emailVerified);
 
     if (!shouldLoadForUser || !user) {
       if (!user || !user.emailVerified) {
@@ -175,7 +282,7 @@ export default function App() {
       return;
     }
 
-    setLoadingSoci(true);
+    setLoadingSoci(readCachedSoci(user.uid).length === 0);
     setSociError(null);
 
     if (admin) {
@@ -198,8 +305,10 @@ export default function App() {
           });
 
           setSoci(items);
+          writeCachedSoci(user.uid, items);
           if (loadedLimit === null) {
             setTotalSociCount(items.length);
+            setAdminQuickSoci(items);
           }
           setLoadingSoci(false);
         },
@@ -229,6 +338,7 @@ export default function App() {
         return tb - ta;
       });
       setSoci(items);
+      writeCachedSoci(user.uid, items);
       if (uidLoaded && emailLoaded) {
         setLoadingSoci(false);
       }
@@ -283,7 +393,7 @@ export default function App() {
     return () => {
       unsubs.forEach((fn) => fn());
     };
-  }, [authReady, user, admin, activeTab, loadedLimit]);
+  }, [authReady, user, admin, loadedLimit]);
 
   const fetchAllSociForExport = useCallback(async (): Promise<Socio[]> => {
     if (
@@ -314,7 +424,11 @@ export default function App() {
     if (loadedLimit === null && soci.length > 0) return soci;
     if (adminQuickSoci) return adminQuickSoci;
     const all = await fetchAllSociForExport();
+    setSoci(all);
+    writeCachedSoci(user.uid, all);
     setAdminQuickSoci(all);
+    setLoadedLimit(null);
+    saveLoadedLimitPref(user.uid, null);
     return all;
   }, [admin, user, loadedLimit, soci, adminQuickSoci, fetchAllSociForExport]);
 
@@ -386,9 +500,15 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    if (user?.uid) {
+      clearUserSociCache(user.uid);
+    }
     setAuthError(null);
     setEditingSocio(null);
     setAdminQuickSoci(null);
+    setSoci([]);
+    setTotalSociCount(null);
+    setLoadedLimit(INITIAL_ADMIN_LIMIT);
     setSubmittedReceipt(null);
     setToast(null);
     setActiveTab('form');
@@ -803,7 +923,12 @@ export default function App() {
             error={sociError}
             associationSettings={associationSettings}
             onEditSocio={handleEditSocio}
-            onLoadAll={() => setLoadedLimit(null)}
+            onLoadAll={() => {
+              setLoadedLimit(null);
+              if (user?.uid && admin) {
+                saveLoadedLimitPref(user.uid, null);
+              }
+            }}
             onExportAll={fetchAllSociForExport}
             onGoToLineup={() => setActiveTab('archivio')}
             onNotify={(message) => setToast({ message })}
@@ -828,11 +953,20 @@ export default function App() {
             onEditSocio={handleEditSocio}
             onGoToForm={() => setActiveTab('form')}
             onLoadMore={() =>
-              setLoadedLimit((prev) =>
-                prev === null ? null : prev + ADMIN_LOAD_STEP
-              )
+              setLoadedLimit((prev) => {
+                const next = prev === null ? null : prev + ADMIN_LOAD_STEP;
+                if (user?.uid && admin) {
+                  saveLoadedLimitPref(user.uid, next);
+                }
+                return next;
+              })
             }
-            onLoadAll={() => setLoadedLimit(null)}
+            onLoadAll={() => {
+              setLoadedLimit(null);
+              if (user?.uid && admin) {
+                saveLoadedLimitPref(user.uid, null);
+              }
+            }}
             onExportAll={fetchAllSociForExport}
             onLookupCf={lookupSocioByCf}
             onRefreshCount={refreshTotalSociCount}

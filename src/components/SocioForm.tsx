@@ -93,6 +93,34 @@ function getLinkedGoogleEmail(user: User | null, isAdmin: boolean): string {
   return user.email.trim().toLowerCase().slice(0, MAX_EMAIL_LENGTH);
 }
 
+function hasForeignPhonePrefix(tel: string): boolean {
+  const t = tel.trim();
+  return t.startsWith('+') && !t.startsWith('+39');
+}
+
+function extractItalianLocalPhone(tel: string): string {
+  const trimmed = tel.trim();
+  if (!trimmed) return '';
+  if (hasForeignPhonePrefix(trimmed)) return tel;
+  const withoutPlus39 = tel.replace(/^\s*(?:\+39|0039)\s*/i, '');
+  const acsiPrefixed = withoutPlus39.trim().match(/^39(3\d{8,9})$/);
+  if (acsiPrefixed) return acsiPrefixed[1];
+  return withoutPlus39;
+}
+
+function formatPhoneWithPrefix39(rawInput: string): string {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('+') && !trimmed.startsWith('+39')) {
+    return rawInput.slice(0, MAX_PHONE_LENGTH);
+  }
+  const stripped = rawInput
+    .replace(/^\s*(?:\+39|0039)\s*/i, '')
+    .replace(/^\s+/, '');
+  if (!stripped) return '';
+  return `+39 ${stripped}`.slice(0, MAX_PHONE_LENGTH);
+}
+
 function formatBirthDateAuto(raw: string, prev: string): string {
   // Allow user to type e.g. "1/" or "01/8/" to pad single-digit day/month
   if (raw.length > prev.length && raw.endsWith('/')) {
@@ -1320,19 +1348,55 @@ export function SocioForm({
               >
                 Cellulare (+39) *
               </label>
-              <input
-                id={`f_${fieldScopeId}_4`}
-                name={fieldName('f4')}
-                type="text"
-                inputMode="tel"
-                {...armNoSuggestInput('f4')}
-                maxLength={MAX_PHONE_LENGTH}
-                value={form.telefono}
-                onChange={(e) => setForm((f) => ({ ...f, telefono: e.target.value }))}
-                placeholder="+39 339 123 4567"
-                className="w-full px-3.5 py-2.5 bg-[#0e1015] border border-[#2d3240] rounded-lg text-sm font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500 transition-colors"
-                required
-              />
+              {!hasForeignPhonePrefix(form.telefono) ? (
+                <div className="flex items-stretch rounded-lg border border-[#2d3240] focus-within:border-amber-500 bg-[#0e1015] overflow-hidden transition-colors">
+                  <span
+                    aria-hidden="true"
+                    className="inline-flex items-center px-3 bg-[#171a21] border-r border-[#2d3240] text-sm font-mono font-medium text-zinc-300 select-none shrink-0"
+                  >
+                    +39
+                  </span>
+                  <input
+                    id={`f_${fieldScopeId}_4`}
+                    name={fieldName('f4')}
+                    type="text"
+                    inputMode="tel"
+                    {...armNoSuggestInput('f4')}
+                    maxLength={MAX_PHONE_LENGTH - 4}
+                    value={extractItalianLocalPhone(form.telefono)}
+                    onChange={(e) => {
+                      const nextTel = formatPhoneWithPrefix39(e.target.value);
+                      setForm((f) => ({ ...f, telefono: nextTel }));
+                      setErrors((prev) =>
+                        prev.telefono ? { ...prev, telefono: undefined } : prev
+                      );
+                    }}
+                    placeholder="339 123 4567"
+                    className="w-full min-w-0 px-3 py-2.5 bg-transparent text-sm font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+                    required
+                  />
+                </div>
+              ) : (
+                <input
+                  id={`f_${fieldScopeId}_4`}
+                  name={fieldName('f4')}
+                  type="text"
+                  inputMode="tel"
+                  {...armNoSuggestInput('f4')}
+                  maxLength={MAX_PHONE_LENGTH}
+                  value={form.telefono}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setForm((f) => ({ ...f, telefono: val }));
+                    setErrors((prev) =>
+                      prev.telefono ? { ...prev, telefono: undefined } : prev
+                    );
+                  }}
+                  placeholder="+39 339 123 4567"
+                  className="w-full px-3.5 py-2.5 bg-[#0e1015] border border-[#2d3240] rounded-lg text-sm font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500 transition-colors"
+                  required
+                />
+              )}
               {errors.telefono && (
                 <p className="mt-1 text-xs text-red-400">{errors.telefono}</p>
               )}

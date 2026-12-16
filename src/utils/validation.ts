@@ -153,8 +153,11 @@ export function validateSocioForm(
     if (!options?.allowEmptyPhone) {
       errors.telefono = 'Inserisci un numero di cellulare.';
     }
-  } else if (!PHONE_REGEX.test(n.telefono)) {
-    errors.telefono = 'Numero non valido (6-25 caratteri: cifre, +, spazi, trattini).';
+  } else if (
+    !PHONE_REGEX.test(n.telefono) ||
+    n.telefono.replace(/^\+39\s*/, '').replace(/\D/g, '').length < 6
+  ) {
+    errors.telefono = 'Numero non valido (inserisci almeno 6 cifre).';
   }
 
   if (n.consenso24 !== 'Presto il consenso' && n.consenso24 !== 'Non presto') {

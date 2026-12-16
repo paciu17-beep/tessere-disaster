@@ -71,11 +71,11 @@ const EMPTY_FORM: SocioFormState = {
   cf: '',
   email: '',
   telefono: '',
-  consenso24: '',
-  consenso25: '',
-  autorizzazioneImmagine: '',
-  accettoStatuto: false,
-  accettoPrivacy: false,
+  consenso24: 'Presto il consenso',
+  consenso25: 'Presto il consenso',
+  autorizzazioneImmagine: 'Autorizzo',
+  accettoStatuto: true,
+  accettoPrivacy: true,
   data_registrazione: '',
   tesseraFatta: false,
   tesseraAltraAssociazione: false,
@@ -478,11 +478,11 @@ export function SocioForm({
         birthDateInput.trim() ||
         genderInput ||
         birthPlaceInput.trim() ||
-        form.consenso24 ||
-        form.consenso25 ||
-        form.autorizzazioneImmagine ||
-        form.accettoStatuto ||
-        form.accettoPrivacy
+        form.consenso24 !== EMPTY_FORM.consenso24 ||
+        form.consenso25 !== EMPTY_FORM.consenso25 ||
+        form.autorizzazioneImmagine !== EMPTY_FORM.autorizzazioneImmagine ||
+        form.accettoStatuto !== EMPTY_FORM.accettoStatuto ||
+        form.accettoPrivacy !== EMPTY_FORM.accettoPrivacy
     );
   }, [
     editingSocio,
@@ -578,9 +578,9 @@ export function SocioForm({
       !form.cf &&
       !form.email &&
       !form.telefono &&
-      !form.consenso24 &&
-      !form.consenso25 &&
-      !form.autorizzazioneImmagine
+      form.consenso24 === EMPTY_FORM.consenso24 &&
+      form.consenso25 === EMPTY_FORM.consenso25 &&
+      form.autorizzazioneImmagine === EMPTY_FORM.autorizzazioneImmagine
     ) {
       return;
     }
@@ -1716,7 +1716,7 @@ export function SocioForm({
             </div>
           </div>
 
-          {/* Explicit non-preselected GDPR consent controls separated by hairlines */}
+          {/* GDPR consent controls separated by hairlines */}
           <div className="pt-5 border-t border-[#272b36] space-y-5">
             <fieldset className="space-y-2">
               <legend className="text-xs font-medium text-zinc-300">

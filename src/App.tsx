@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   collection,
@@ -184,6 +184,7 @@ export default function App() {
 
   const admin = isUserAdmin(user);
   const sharedAccess = isSharedAccessUser(user);
+  const autoLandedMemberUidRef = useRef<string | null>(null);
 
   const expiringMemberCards = useMemo(() => {
     if (!user || admin || sharedAccess) return [];
@@ -215,11 +216,13 @@ export default function App() {
         setAuthModalOpen(false);
         setAltAuthDisabledByConsole(false);
         const isShared = isSharedAccessUser(firebaseUser);
+        const isAdminUser = isUserAdmin(firebaseUser);
         if (isShared) {
+          autoLandedMemberUidRef.current = null;
           setActiveTab('form');
         }
         if (firebaseUser.emailVerified && !isShared) {
-          if (isUserAdmin(firebaseUser)) {
+          if (isAdminUser) {
             setLoadedLimit(readSavedLoadedLimit(firebaseUser.uid));
           } else {
             setLoadedLimit(INITIAL_ADMIN_LIMIT);
@@ -228,6 +231,10 @@ export default function App() {
           if (cached.length > 0) {
             setSoci(cached);
             setLoadingSoci(false);
+            if (!isAdminUser && autoLandedMemberUidRef.current !== firebaseUser.uid) {
+              autoLandedMemberUidRef.current = firebaseUser.uid;
+              setActiveTab('archivio');
+            }
           }
         } else {
           setSoci([]);
@@ -236,6 +243,7 @@ export default function App() {
           setLoadingSoci(false);
         }
       } else {
+        autoLandedMemberUidRef.current = null;
         setSoci([]);
         setAdminQuickSoci(null);
         setTotalSociCount(null);
@@ -246,6 +254,23 @@ export default function App() {
     });
     return () => unsub();
   }, []);
+
+  useEffect(() => {
+    if (
+      authReady &&
+      user &&
+      user.emailVerified &&
+      !admin &&
+      !sharedAccess &&
+      soci.length > 0 &&
+      !editingSocio &&
+      !submittedReceipt &&
+      autoLandedMemberUidRef.current !== user.uid
+    ) {
+      autoLandedMemberUidRef.current = user.uid;
+      setActiveTab('archivio');
+    }
+  }, [authReady, user, admin, sharedAccess, soci.length, editingSocio, submittedReceipt]);
 
   useEffect(() => {
     const settingsRef = doc(db, 'settings', 'association');
@@ -575,6 +600,7 @@ export default function App() {
     if (user?.uid) {
       clearUserSociCache(user.uid);
     }
+    autoLandedMemberUidRef.current = null;
     setAuthError(null);
     setEditingSocio(null);
     setAdminQuickSoci(null);
@@ -588,6 +614,9 @@ export default function App() {
   };
 
   const goToCleanForm = () => {
+    if (user?.uid) {
+      autoLandedMemberUidRef.current = user.uid;
+    }
     setEditingSocio(null);
     setSubmittedReceipt(null);
     setFormResetNonce((n) => n + 1);
@@ -595,6 +624,9 @@ export default function App() {
   };
 
   const handleSwitchTab = (tab: ActiveTab) => {
+    if (user?.uid) {
+      autoLandedMemberUidRef.current = user.uid;
+    }
     if (tab === 'form') {
       goToCleanForm();
       return;
@@ -612,6 +644,9 @@ export default function App() {
   const handleSaved = (message: string, savedSocio?: Socio) => {
     const wasEditing = Boolean(editingSocio);
     setEditingSocio(null);
+    if (user?.uid) {
+      autoLandedMemberUidRef.current = user.uid;
+    }
     if (savedSocio) {
       setAdminQuickSoci((prev) => {
         if (!prev) return prev;
@@ -676,45 +711,76 @@ export default function App() {
                 : 'hidden'
             } sm:flex sm:basis-auto sm:order-none sm:pt-0 sm:border-t-0 items-center gap-1.5 sm:gap-2.5 text-xs sm:text-sm font-medium min-w-0`}
           >
-            <button
-              type="button"
-              aria-current={activeTab === 'form' ? 'page' : undefined}
-              onClick={() => handleSwitchTab('form')}
-              className={`px-2.5 sm:px-3 py-1.5 rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                activeTab === 'form'
-                  ? 'bg-amber-500/15 border-amber-400/60 text-amber-300 font-semibold'
-                  : 'border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
-              }`}
-            >
-              Modulo
-            </button>
-            {user && !sharedAccess && (
-              <button
-                type="button"
-                aria-current={activeTab === 'archivio' ? 'page' : undefined}
-                onClick={() => handleSwitchTab('archivio')}
-                className={`px-2.5 sm:px-3 py-1.5 rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  activeTab === 'archivio'
-                    ? 'bg-amber-500/15 border-amber-400/60 text-amber-300 font-semibold'
-                    : 'border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
-                }`}
-              >
-                {admin ? 'Lineup' : 'Tessere'}
-              </button>
-            )}
-            {user && admin && (
-              <button
-                type="button"
-                aria-current={activeTab === 'libroSoci' ? 'page' : undefined}
-                onClick={() => handleSwitchTab('libroSoci')}
-                className={`px-2.5 sm:px-3 py-1.5 rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  activeTab === 'libroSoci'
-                    ? 'bg-amber-500/15 border-amber-400/60 text-amber-300 font-semibold'
-                    : 'border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
-                }`}
-              >
-                Libro Soci
-              </button>
+            {user && !admin && !sharedAccess ? (
+              <>
+                <button
+                  type="button"
+                  aria-current={activeTab === 'archivio' ? 'page' : undefined}
+                  onClick={() => handleSwitchTab('archivio')}
+                  className={`px-2.5 sm:px-3 py-1.5 rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    activeTab === 'archivio'
+                      ? 'bg-amber-500/15 border-amber-400/60 text-amber-300 font-semibold'
+                      : 'border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                  }`}
+                >
+                  Tessere
+                </button>
+                <button
+                  type="button"
+                  aria-current={activeTab === 'form' ? 'page' : undefined}
+                  onClick={() => handleSwitchTab('form')}
+                  className={`px-2.5 sm:px-3 py-1.5 rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    activeTab === 'form'
+                      ? 'bg-amber-500/15 border-amber-400/60 text-amber-300 font-semibold'
+                      : 'border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                  }`}
+                >
+                  Modulo
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  aria-current={activeTab === 'form' ? 'page' : undefined}
+                  onClick={() => handleSwitchTab('form')}
+                  className={`px-2.5 sm:px-3 py-1.5 rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    activeTab === 'form'
+                      ? 'bg-amber-500/15 border-amber-400/60 text-amber-300 font-semibold'
+                      : 'border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                  }`}
+                >
+                  Modulo
+                </button>
+                {user && !sharedAccess && (
+                  <button
+                    type="button"
+                    aria-current={activeTab === 'archivio' ? 'page' : undefined}
+                    onClick={() => handleSwitchTab('archivio')}
+                    className={`px-2.5 sm:px-3 py-1.5 rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      activeTab === 'archivio'
+                        ? 'bg-amber-500/15 border-amber-400/60 text-amber-300 font-semibold'
+                        : 'border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                    }`}
+                  >
+                    Lineup
+                  </button>
+                )}
+                {user && admin && (
+                  <button
+                    type="button"
+                    aria-current={activeTab === 'libroSoci' ? 'page' : undefined}
+                    onClick={() => handleSwitchTab('libroSoci')}
+                    className={`px-2.5 sm:px-3 py-1.5 rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      activeTab === 'libroSoci'
+                        ? 'bg-amber-500/15 border-amber-400/60 text-amber-300 font-semibold'
+                        : 'border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                    }`}
+                  >
+                    Libro Soci
+                  </button>
+                )}
+              </>
             )}
           </nav>
 
@@ -952,6 +1018,18 @@ export default function App() {
                   )}
                   Scarica Modulo PDF
                 </button>
+                {user && !admin && !sharedAccess && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSubmittedReceipt(null);
+                      handleSwitchTab('archivio');
+                    }}
+                    className="inline-flex items-center justify-center min-h-[42px] px-4 py-2.5 bg-amber-500 hover:bg-amber-400 text-zinc-950 text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Vedi Le Mie Tessere
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => goToCleanForm()}

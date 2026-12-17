@@ -20,6 +20,10 @@ export const CF_REGEX =
 export const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const PHONE_REGEX = /^[+0-9\s()-]{6,25}$/;
 
+export function isNumericDraftCardNumber(value?: string): boolean {
+  return /^\d+$/.test((value || '').trim());
+}
+
 const CF_OMOCODIA_MAP: Record<string, string> = {
   L: '0',
   M: '1',
@@ -522,11 +526,23 @@ export function parseExcelRows(rawData: Record<string, unknown>[]): ImportedRowP
     const explicitTesseraFatta = parseOptionalBooleanFlag(
       findColumnValue(row, ['tessera fatta', 'tessera_fatta'])
     );
+    const explicitTesseraInBozza = parseOptionalBooleanFlag(
+      findColumnValue(row, ['in bozza', 'tessera in bozza', 'tessera_in_bozza'])
+    );
+    const isNumericDraft = isNumericDraftCardNumber(numeroTessera);
+    const tesseraInBozza =
+      explicitTesseraInBozza !== undefined
+        ? explicitTesseraInBozza
+        : explicitTesseraFatta === true
+        ? false
+        : hasAcsiSignature && isNumericDraft
+        ? true
+        : undefined;
     const tesseraFatta =
       explicitTesseraFatta !== undefined
         ? explicitTesseraFatta
         : hasAcsiSignature && Boolean(numeroTessera)
-        ? true
+        ? !isNumericDraft
         : undefined;
 
     const quotaPagata = parseOptionalBooleanFlag(
@@ -583,6 +599,7 @@ export function parseExcelRows(rawData: Record<string, unknown>[]): ImportedRowP
       ...(categoriaSocio ? { categoriaSocio } : {}),
       ...(numeroTessera ? { numeroTessera } : {}),
       ...(tesseraFatta !== undefined ? { tesseraFatta } : {}),
+      ...(tesseraInBozza !== undefined ? { tesseraInBozza } : {}),
       ...(quotaPagata !== undefined ? { quotaPagata } : {}),
       ...(dataCessazione ? { dataCessazione } : {}),
       ...(causaCessazione ? { causaCessazione } : {}),

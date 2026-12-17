@@ -13,6 +13,7 @@ import {
   Calendar,
   CheckCircle2,
   Chrome,
+  ExternalLink,
   FileText,
   Loader2,
   LogIn,
@@ -66,6 +67,9 @@ interface SocioFormProps {
   onSignIn: () => Promise<void>;
 }
 
+const ACSI_PRIVACY_INFORMATIVA_URL =
+  'https://acsi.it/wp-content/uploads/documenti/INFORMATIVA_SUL_TRATTAMENTO_DEI_DATI_PERSONALI.pdf';
+
 const EMPTY_FORM: SocioFormState = {
   cognome: '',
   nome: '',
@@ -79,6 +83,7 @@ const EMPTY_FORM: SocioFormState = {
   accettoPrivacy: true,
   data_registrazione: '',
   tesseraFatta: false,
+  tesseraInBozza: false,
   tesseraAltraAssociazione: false,
   numeroProgressivo: '',
   dataAmmissione: '',
@@ -426,6 +431,7 @@ export function SocioForm({
         accettoPrivacy: Boolean(editingSocio.accettoPrivacy),
         data_registrazione: editingSocio.data_registrazione || '',
         tesseraFatta: Boolean(editingSocio.tesseraFatta),
+        tesseraInBozza: Boolean(editingSocio.tesseraInBozza),
         tesseraAltraAssociazione: Boolean(editingSocio.tesseraAltraAssociazione),
         numeroProgressivo:
           typeof editingSocio.numeroProgressivo === 'number'
@@ -702,6 +708,7 @@ export function SocioForm({
           ...(isAdmin
             ? {
                 tesseraFatta: form.tesseraFatta,
+                tesseraInBozza: form.tesseraInBozza,
                 tesseraAltraAssociazione: form.tesseraAltraAssociazione,
                 ...(parsedProg !== undefined
                   ? { numeroProgressivo: parsedProg }
@@ -985,9 +992,24 @@ export function SocioForm({
           <p className="text-xs text-zinc-400 leading-relaxed">
             Con l&apos;invio dichiara di conoscere e rispettare lo Statuto ACSI, le
             polizze assicurative consultabili su{' '}
-            <span className="text-zinc-200 font-medium">www.acsi.it</span> e di aver
-            letto e compreso l&apos;informativa privacy ex artt. 13 e 14 Reg. UE
-            2016/679 (GDPR).
+            <a
+              href="https://www.acsi.it"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-zinc-200 hover:text-amber-300 font-medium underline underline-offset-4 transition-colors"
+            >
+              www.acsi.it
+            </a>{' '}
+            e di aver letto e compreso l&apos;
+            <a
+              href={ACSI_PRIVACY_INFORMATIVA_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-amber-400 hover:text-amber-300 font-medium underline underline-offset-4 transition-colors"
+            >
+              informativa sul trattamento dei dati personali ACSI
+            </a>{' '}
+            ex artt. 13 e 14 Reg. UE 2016/679 (GDPR).
           </p>
         </div>
       </aside>
@@ -1742,6 +1764,20 @@ export function SocioForm({
 
           {/* GDPR consent controls separated by hairlines */}
           <div className="pt-5 border-t border-[#272b36] space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+              <span>Consensi previsti dall&apos;informativa ACSI:</span>
+              <a
+                href={ACSI_PRIVACY_INFORMATIVA_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-amber-400 hover:text-amber-300 underline underline-offset-4 font-medium transition-colors"
+              >
+                <span>
+                  Informativa sul trattamento dei dati personali ACSI (PDF)
+                </span>
+                <ExternalLink className="w-3 h-3 shrink-0" />
+              </a>
+            </div>
             <fieldset className="space-y-2">
               <legend className="text-xs font-medium text-zinc-300">
                 Consenso trattamento dati — finalità punto 2.4 *
@@ -1876,18 +1912,29 @@ export function SocioForm({
             </div>
 
             <div>
-              <label className="inline-flex items-start gap-3 py-1 cursor-pointer text-sm text-zinc-200">
-                <input
-                  type="checkbox"
-                  checked={form.accettoPrivacy}
-                  onChange={(e) =>
-                    setForm((f) => ({ ...f, accettoPrivacy: e.target.checked }))
-                  }
-                  disabled={Boolean(editingSocio)}
-                  className="mt-0.5 accent-amber-500 w-4 h-4 shrink-0"
-                />
-                <span>Accetto l&apos;Informativa sulla Privacy GDPR *</span>
-              </label>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <label className="inline-flex items-start gap-3 py-1 cursor-pointer text-sm text-zinc-200">
+                  <input
+                    type="checkbox"
+                    checked={form.accettoPrivacy}
+                    onChange={(e) =>
+                      setForm((f) => ({ ...f, accettoPrivacy: e.target.checked }))
+                    }
+                    disabled={Boolean(editingSocio)}
+                    className="mt-0.5 accent-amber-500 w-4 h-4 shrink-0"
+                  />
+                  <span>Accetto l&apos;Informativa sulla Privacy GDPR *</span>
+                </label>
+                <a
+                  href={ACSI_PRIVACY_INFORMATIVA_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-amber-400 hover:text-amber-300 underline underline-offset-4 transition-colors"
+                >
+                  <span>Leggi informativa ACSI (PDF)</span>
+                  <ExternalLink className="w-3 h-3 shrink-0" />
+                </a>
+              </div>
               {errors.accettoPrivacy && (
                 <p className="mt-1 text-xs text-red-400">{errors.accettoPrivacy}</p>
               )}
@@ -1901,15 +1948,42 @@ export function SocioForm({
                   <input
                     type="checkbox"
                     checked={form.tesseraFatta}
-                    onChange={(e) =>
-                      setForm((f) => ({ ...f, tesseraFatta: e.target.checked }))
-                    }
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setForm((f) => ({
+                        ...f,
+                        tesseraFatta: checked,
+                        ...(checked ? { tesseraInBozza: false } : {}),
+                      }));
+                    }}
                     className="mt-0.5 accent-amber-500 w-4 h-4 shrink-0"
                   />
                   <span>
                     <span className="font-medium text-zinc-100">Tessera fatta</span>
                     <span className="block text-xs text-zinc-400 mt-0.5">
                       Segna la tessera fisica/ACSI come emessa e pronta per il socio.
+                    </span>
+                  </span>
+                </label>
+
+                <label className="inline-flex items-start gap-3 py-1 cursor-pointer text-sm text-zinc-200">
+                  <input
+                    type="checkbox"
+                    checked={form.tesseraInBozza}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setForm((f) => ({
+                        ...f,
+                        tesseraInBozza: checked,
+                        ...(checked ? { tesseraFatta: false } : {}),
+                      }));
+                    }}
+                    className="mt-0.5 accent-amber-500 w-4 h-4 shrink-0"
+                  />
+                  <span>
+                    <span className="font-medium text-zinc-100">In bozza</span>
+                    <span className="block text-xs text-zinc-400 mt-0.5">
+                      Indica che il tesseramento su ACSI è ancora in bozza in attesa di emissione definitiva.
                     </span>
                   </span>
                 </label>

@@ -20,6 +20,7 @@ export interface Socio {
   submittedByUid: string;
   quotaPagata?: boolean;
   tesseraFatta?: boolean;
+  tesseraInBozza?: boolean;
   tesseraAltraAssociazione?: boolean;
   importoPagato?: number;
   dataPagamento?: string;
@@ -52,6 +53,7 @@ export interface SocioFormState {
   accettoPrivacy: boolean;
   data_registrazione: string;
   tesseraFatta: boolean;
+  tesseraInBozza: boolean;
   tesseraAltraAssociazione: boolean;
   numeroProgressivo: string;
   dataAmmissione: string;
@@ -76,6 +78,7 @@ export interface ImportedRowPreview {
   categoriaSocio?: string;
   numeroTessera?: string;
   tesseraFatta?: boolean;
+  tesseraInBozza?: boolean;
   quotaPagata?: boolean;
   dataCessazione?: string;
   causaCessazione?: string;

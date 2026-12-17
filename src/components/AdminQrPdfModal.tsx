@@ -64,6 +64,7 @@ interface AdminQrPdfModalProps {
         | 'tesseraQrImage'
         | 'tesseraQrText'
         | 'tesseraFatta'
+        | 'tesseraInBozza'
         | 'numeroProgressivo'
         | 'dataAmmissione'
         | 'categoriaSocio'
@@ -1520,6 +1521,7 @@ export function AdminQrPdfModal({
         tesseraQrImage: activePreviewUrl,
         tesseraQrText: qrTextTrimmed,
         tesseraFatta: true,
+        tesseraInBozza: false,
         ...libroSociUpdate,
       };
 

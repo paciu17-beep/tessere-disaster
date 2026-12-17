@@ -30,16 +30,20 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerifiedUser() &&
-        (request.auth.token.email == 'paciu17@gmail.com' ||
-         request.auth.token.email == 'disastercircolo@gmail.com');
+        request.auth.token.email is string &&
+        request.auth.token.email.size() <= 320 &&
+        (request.auth.token.email.lower() == 'paciu17@gmail.com' ||
+         request.auth.token.email.lower() == 'disastercircolo@gmail.com');
     }
 
     function isValidConsenso(val) {
-      return val is string && (val == 'Presto il consenso' || val == 'Non presto');
+      return val is string && val.size() <= 20 &&
+        (val == 'Presto il consenso' || val == 'Non presto');
     }
 
     function isValidImmagine(val) {
-      return val is string && (val == 'Autorizzo' || val == 'Non autorizzo');
+      return val is string && val.size() <= 20 &&
+        (val == 'Autorizzo' || val == 'Non autorizzo');
     }
 
     function isValidEmail(val) {
@@ -71,6 +75,7 @@ service cloud.firestore {
         data.submittedByUid is string && data.submittedByUid.size() >= 1 && data.submittedByUid.size() <= 128 &&
         (!('quotaPagata' in data) || data.quotaPagata is bool) &&
         (!('tesseraFatta' in data) || data.tesseraFatta is bool) &&
+        (!('tesseraInBozza' in data) || data.tesseraInBozza is bool) &&
         (!('tesseraAltraAssociazione' in data) || data.tesseraAltraAssociazione is bool) &&
         (!('importoPagato' in data) || ((data.importoPagato is int || data.importoPagato is float) && data.importoPagato >= 0 && data.importoPagato <= 10000)) &&
         (!('dataPagamento' in data) || (data.dataPagamento is string && data.dataPagamento.size() <= 20)) &&
@@ -153,10 +158,13 @@ service cloud.firestore {
             'causaCessazione',
             'quotaPagata',
             'tesseraFatta',
+            'tesseraInBozza',
             'tesseraAltraAssociazione',
             'importoPagato',
             'dataPagamento',
             'numeroRicevuta',
+            'tesseraQrImage',
+            'tesseraQrText',
             'createdAt',
             'updatedAt'
           ])
@@ -207,6 +215,7 @@ service cloud.firestore {
         existing().submittedByUid == request.auth.uid ||
         (request.auth.token.email is string &&
          request.auth.token.email.size() > 0 &&
+         request.auth.token.email.size() <= 320 &&
          existing().email == request.auth.token.email.lower())
       );
     }
@@ -227,11 +236,13 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
-      // Update: Strictly admins, preserving immutable ownership & creation timestamp
+      // Update: Strictly admins, preserving immutable ownership, legal consents & creation timestamp
       allow update: if isAdmin() &&
         isValidId(socioId) &&
         isValidSocio(incoming()) &&
         incoming().submittedByUid == existing().submittedByUid &&
+        incoming().accettoStatuto == existing().accettoStatuto &&
+        incoming().accettoPrivacy == existing().accettoPrivacy &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly([
@@ -246,6 +257,7 @@ service cloud.firestore {
           'data_registrazione',
           'quotaPagata',
           'tesseraFatta',
+          'tesseraInBozza',
           'tesseraAltraAssociazione',
           'importoPagato',
           'dataPagamento',

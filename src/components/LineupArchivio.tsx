@@ -66,7 +66,7 @@ import {
   buildProgressiviOrderPlan,
   reorderProgressiviByImmissione,
 } from '../utils/progressiviSync';
-import { parseExcelRows } from '../utils/validation';
+import { isNumericDraftCardNumber, parseExcelRows } from '../utils/validation';
 import { AcsiToolsModal } from './AcsiToolsModal';
 import { CfBarcode } from './CfBarcode';
 import { TesseraSocioCard } from './TesseraSocioCard';
@@ -96,6 +96,7 @@ interface LineupArchivioProps {
 
 const FIRESTORE_BATCH_CHUNK = 400;
 const ROWS_PER_PAGE = 25;
+const NUMERIC_DRAFT_MIGRATION_STORAGE_KEY = 'disaster_numeric_drafts_to_bozza_v1';
 
 const STANDARD_CAUSE_CESSAZIONE = [
   'Dimissioni volontarie',
@@ -114,6 +115,13 @@ function isInLibroSoci(s: Socio): boolean {
     typeof s.numeroProgressivo === 'number' &&
     Number.isInteger(s.numeroProgressivo) &&
     s.numeroProgressivo >= 1
+  );
+}
+
+function needsNumericDraftToBozzaMigration(s: Socio): boolean {
+  return (
+    isNumericDraftCardNumber(s.numeroTessera) &&
+    (Boolean(s.tesseraFatta) || !s.tesseraInBozza)
   );
 }
 
@@ -137,7 +145,7 @@ export function LineupArchivio({
 }: LineupArchivioProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<
-    'all' | 'libro' | 'active' | 'todo' | 'expiring' | 'ceased'
+    'all' | 'libro' | 'active' | 'todo' | 'bozza' | 'expiring' | 'ceased'
   >('all');
   const [sortMode, setSortMode] = useState<SocioSortMode>('default');
   const [showAllExpiring, setShowAllExpiring] = useState(false);
@@ -151,7 +159,10 @@ export function LineupArchivio({
   const [isDeleting, setIsDeleting] = useState(false);
 
   const [togglingTesseraId, setTogglingTesseraId] = useState<string | null>(null);
+  const [togglingInBozzaId, setTogglingInBozzaId] = useState<string | null>(null);
   const [togglingAltraAssId, setTogglingAltraAssId] = useState<string | null>(null);
+  const [isMigratingNumericDrafts, setIsMigratingNumericDrafts] = useState(false);
+  const numericDraftAutoRunRef = useRef(false);
   const [downloadingPdfId, setDownloadingPdfId] = useState<string | null>(null);
   const [renewModalSocio, setRenewModalSocio] = useState<Socio | null>(null);
   const [isRenewing, setIsRenewing] = useState(false);
@@ -539,18 +550,28 @@ export function LineupArchivio({
     const nextValue = !s.tesseraFatta;
     setTogglingTesseraId(s.id);
     try {
+      const payload: Record<string, unknown> = {
+        tesseraFatta: nextValue,
+        updatedAt: serverTimestamp(),
+      };
+      if (nextValue) {
+        payload.tesseraInBozza = false;
+      }
       try {
-        await updateDoc(doc(db, 'soci', s.id), {
-          tesseraFatta: nextValue,
-          updatedAt: serverTimestamp(),
-        });
+        await updateDoc(doc(db, 'soci', s.id), payload);
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `soci/${s.id}`);
       }
 
       setCfLookupResults((prev) =>
         prev.map((item) =>
-          item.id === s.id ? { ...item, tesseraFatta: nextValue } : item
+          item.id === s.id
+            ? {
+                ...item,
+                tesseraFatta: nextValue,
+                ...(nextValue ? { tesseraInBozza: false } : {}),
+              }
+            : item
         )
       );
       onNotify(
@@ -568,6 +589,136 @@ export function LineupArchivio({
       setTogglingTesseraId(null);
     }
   };
+
+  const handleToggleTesseraInBozza = async (s: Socio) => {
+    if (!isAdmin || togglingInBozzaId) return;
+    const nextValue = !s.tesseraInBozza;
+    setTogglingInBozzaId(s.id);
+    try {
+      const payload: Record<string, unknown> = {
+        tesseraInBozza: nextValue,
+        updatedAt: serverTimestamp(),
+      };
+      if (nextValue) {
+        payload.tesseraFatta = false;
+      }
+      try {
+        await updateDoc(doc(db, 'soci', s.id), payload);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `soci/${s.id}`);
+      }
+
+      setCfLookupResults((prev) =>
+        prev.map((item) =>
+          item.id === s.id
+            ? {
+                ...item,
+                tesseraInBozza: nextValue,
+                ...(nextValue ? { tesseraFatta: false } : {}),
+              }
+            : item
+        )
+      );
+      onNotify(
+        nextValue
+          ? `Tessera segnata In bozza per ${s.cognome} ${s.nome}.`
+          : `Stato In bozza rimosso per ${s.cognome} ${s.nome}.`
+      );
+    } catch (err) {
+      onNotify(
+        err instanceof Error
+          ? err.message
+          : 'Errore durante aggiornamento stato In bozza.'
+      );
+    } finally {
+      setTogglingInBozzaId(null);
+    }
+  };
+
+  const runNumericDraftsToBozzaMigration = async (isAutomatic: boolean) => {
+    if (!isAdmin || isMigratingNumericDrafts) return;
+    setIsMigratingNumericDrafts(true);
+    try {
+      const allDocs = await onExportAll();
+      const toFix = allDocs.filter(needsNumericDraftToBozzaMigration);
+      if (toFix.length === 0) {
+        try {
+          window.localStorage.setItem(NUMERIC_DRAFT_MIGRATION_STORAGE_KEY, 'done');
+        } catch {
+          // ignore storage errors
+        }
+        if (!isAutomatic) {
+          onNotify(
+            'Tutti i nominativi con tessera numerica risultano già impostati In bozza.'
+          );
+        }
+        return;
+      }
+
+      const updatedIds = new Set<string>();
+      for (let i = 0; i < toFix.length; i += FIRESTORE_BATCH_CHUNK) {
+        const chunk = toFix.slice(i, i + FIRESTORE_BATCH_CHUNK);
+        const batch = writeBatch(db);
+        for (const item of chunk) {
+          batch.update(doc(db, 'soci', item.id), {
+            tesseraFatta: false,
+            tesseraInBozza: true,
+            updatedAt: serverTimestamp(),
+          });
+          updatedIds.add(item.id);
+        }
+        try {
+          await batch.commit();
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, 'soci');
+        }
+      }
+
+      setCfLookupResults((prev) =>
+        prev.map((item) =>
+          updatedIds.has(item.id)
+            ? { ...item, tesseraFatta: false, tesseraInBozza: true }
+            : item
+        )
+      );
+      try {
+        window.localStorage.setItem(NUMERIC_DRAFT_MIGRATION_STORAGE_KEY, 'done');
+      } catch {
+        // ignore storage errors
+      }
+      onNotify(
+        `Aggiornati ${toFix.length} nominativi con codice numerico: rimossa spunta Tessera fatta e impostato In bozza.`
+      );
+    } catch (err) {
+      if (!isAutomatic) {
+        onNotify(
+          err instanceof Error
+            ? err.message
+            : 'Errore durante aggiornamento automatico dei codici numerici In bozza.'
+        );
+      }
+    } finally {
+      setIsMigratingNumericDrafts(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isAdmin || loading || soci.length === 0 || numericDraftAutoRunRef.current) {
+      return;
+    }
+    let alreadyMigrated = false;
+    try {
+      alreadyMigrated =
+        window.localStorage.getItem(NUMERIC_DRAFT_MIGRATION_STORAGE_KEY) === 'done';
+    } catch {
+      alreadyMigrated = false;
+    }
+    const hasVisiblePending = soci.some(needsNumericDraftToBozzaMigration);
+    if (!alreadyMigrated || hasVisiblePending) {
+      numericDraftAutoRunRef.current = true;
+      void runNumericDraftsToBozzaMigration(true);
+    }
+  }, [isAdmin, loading, soci]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleToggleTesseraAltraAssociazione = async (s: Socio) => {
     if (!isAdmin || togglingAltraAssId) return;
@@ -631,6 +782,7 @@ export function LineupArchivio({
           data_registrazione: todayFormatted,
           quotaPagata: false,
           tesseraFatta: false,
+          tesseraInBozza: false,
           dataPagamento: '',
           numeroRicevuta: '',
           updatedAt: serverTimestamp(),
@@ -648,6 +800,7 @@ export function LineupArchivio({
         data_registrazione: todayFormatted,
         quotaPagata: false,
         tesseraFatta: false,
+        tesseraInBozza: false,
         dataPagamento: '',
         numeroRicevuta: '',
       };
@@ -800,6 +953,16 @@ export function LineupArchivio({
     [soci]
   );
 
+  const bozzaCount = useMemo(
+    () => soci.filter((s) => Boolean(s.tesseraInBozza) && !isSocioCessato(s)).length,
+    [soci]
+  );
+
+  const numericDraftPendingCount = useMemo(
+    () => soci.filter(needsNumericDraftToBozzaMigration).length,
+    [soci]
+  );
+
   const filteredSoci = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const baseList = q
@@ -832,6 +995,8 @@ export function LineupArchivio({
       scopedList = baseList.filter((s) => isSocioCessato(s));
     } else if (isAdmin && statusFilter === 'todo') {
       scopedList = baseList.filter((s) => !s.tesseraFatta && !isSocioCessato(s));
+    } else if (isAdmin && statusFilter === 'bozza') {
+      scopedList = baseList.filter((s) => Boolean(s.tesseraInBozza) && !isSocioCessato(s));
     } else if (isAdmin && statusFilter === 'expiring') {
       scopedList = baseList
         .filter((s) => {
@@ -1015,8 +1180,14 @@ export function LineupArchivio({
           if (!existing.numeroTessera && row.numeroTessera) {
             updateFields.numeroTessera = row.numeroTessera.slice(0, 40);
           }
-          if (!existing.tesseraFatta && row.tesseraFatta) {
+          if (row.tesseraInBozza === true && (!existing.tesseraInBozza || existing.tesseraFatta)) {
+            updateFields.tesseraInBozza = true;
+            updateFields.tesseraFatta = false;
+          } else if (!existing.tesseraFatta && row.tesseraFatta === true) {
             updateFields.tesseraFatta = true;
+            if (existing.tesseraInBozza) {
+              updateFields.tesseraInBozza = false;
+            }
           }
           if (!existing.quotaPagata && row.quotaPagata) {
             updateFields.quotaPagata = true;
@@ -1079,6 +1250,7 @@ export function LineupArchivio({
         payload.categoriaSocio = (row.categoriaSocio || 'Ordinario').slice(0, 40);
         if (row.numeroTessera) payload.numeroTessera = row.numeroTessera.slice(0, 40);
         if (typeof row.tesseraFatta === 'boolean') payload.tesseraFatta = row.tesseraFatta;
+        if (typeof row.tesseraInBozza === 'boolean') payload.tesseraInBozza = row.tesseraInBozza;
         if (typeof row.quotaPagata === 'boolean') payload.quotaPagata = row.quotaPagata;
         if (row.dataCessazione) payload.dataCessazione = row.dataCessazione.slice(0, 20);
         if (row.causaCessazione) payload.causaCessazione = row.causaCessazione.slice(0, 120);
@@ -1147,6 +1319,25 @@ export function LineupArchivio({
 
         {isAdmin && (
           <div className="grid grid-cols-2 sm:flex sm:flex-wrap sm:items-center gap-2 sm:gap-2.5">
+            {numericDraftPendingCount > 0 && (
+              <button
+                type="button"
+                disabled={isMigratingNumericDrafts}
+                onClick={() => void runNumericDraftsToBozzaMigration(false)}
+                title="Rimuove Tessera fatta e imposta In bozza a tutti i nominativi con numero tessera solo numerico"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/50 text-amber-200 text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {isMigratingNumericDrafts ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-amber-300" />
+                ) : (
+                  <RefreshCw className="w-4 h-4 text-amber-400" />
+                )}
+                {isMigratingNumericDrafts
+                  ? 'Aggiornamento bozze...'
+                  : `Sposta codici numerici In bozza (${numericDraftPendingCount})`}
+              </button>
+            )}
+
             {unnumberedCount > 0 && (
               <button
                 type="button"
@@ -1626,6 +1817,19 @@ export function LineupArchivio({
                 <button
                   type="button"
                   role="tab"
+                  aria-selected={statusFilter === 'bozza'}
+                  onClick={() => setStatusFilter('bozza')}
+                  className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                    statusFilter === 'bozza'
+                      ? 'bg-amber-500/25 text-amber-200 border border-amber-400/60 font-semibold'
+                      : 'text-zinc-400 hover:text-zinc-200 font-medium'
+                  }`}
+                >
+                  In bozza ({bozzaCount})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
                   aria-selected={statusFilter === 'expiring'}
                   onClick={() => setStatusFilter('expiring')}
                   className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
@@ -1907,6 +2111,25 @@ export function LineupArchivio({
                           <span>
                             {s.tesseraFatta ? 'Tessera fatta' : 'Tessera da fare'}
                           </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={togglingInBozzaId === s.id}
+                          onClick={() => void handleToggleTesseraInBozza(s)}
+                          className={`inline-flex items-center justify-start gap-2 w-full min-h-[28px] text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 text-left ${
+                            s.tesseraInBozza
+                              ? 'text-amber-300 hover:text-amber-200'
+                              : 'text-zinc-300 hover:text-zinc-100'
+                          }`}
+                        >
+                          {togglingInBozzaId === s.id ? (
+                            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                          ) : s.tesseraInBozza ? (
+                            <CheckSquare className="w-4 h-4 shrink-0" />
+                          ) : (
+                            <Square className="w-4 h-4 shrink-0" />
+                          )}
+                          <span>In bozza</span>
                         </button>
                         <button
                           type="button"
@@ -2518,6 +2741,27 @@ export function LineupArchivio({
                                 <span>
                                   {s.tesseraFatta ? 'Tessera fatta' : 'Tessera da fare'}
                                 </span>
+                              </button>
+                            </div>
+                            <div>
+                              <button
+                                type="button"
+                                disabled={togglingInBozzaId === s.id}
+                                onClick={() => void handleToggleTesseraInBozza(s)}
+                                className={`inline-flex items-center gap-1.5 font-medium transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap ${
+                                  s.tesseraInBozza
+                                    ? 'text-amber-300 hover:text-amber-200'
+                                    : 'text-zinc-400 hover:text-zinc-200'
+                                }`}
+                              >
+                                {togglingInBozzaId === s.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                ) : s.tesseraInBozza ? (
+                                  <CheckSquare className="w-3.5 h-3.5 shrink-0" />
+                                ) : (
+                                  <Square className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                                <span>In bozza</span>
                               </button>
                             </div>
                             <div>

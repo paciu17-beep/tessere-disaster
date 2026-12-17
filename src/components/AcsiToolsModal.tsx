@@ -770,16 +770,17 @@ export function AcsiToolsModal({
 
                 <ol className="text-xs text-zinc-400 space-y-1 list-decimal list-inside">
                   <li>
-                    Apri <span className="font-mono text-zinc-200">acsionline.org</span> ed entra in{' '}
-                    <strong>Tesseramenti in Bozza</strong>.
+                    Apri <span className="font-mono text-zinc-200">www.acsionline.org</span> ed entra in{' '}
+                    <strong>Tesseramenti in Bozza</strong> (aspetta che la lista appaia).
                   </li>
                   <li>
                     Premi <span className="font-mono text-amber-300">Ctrl + Maiusc + I</span> (o F12) → scheda{' '}
                     <strong>Console</strong>.
                   </li>
                   <li>
-                    Se Chrome blocca l&apos;incolla, scrivi{' '}
-                    <span className="font-mono text-amber-300">consenti incolla</span> + Invio, poi incolla lo script e premi Invio.
+                    Incolla lo script e premi Invio (se Chrome blocca l&apos;incolla scrivi prima{' '}
+                    <span className="font-mono text-amber-300">consenti incolla</span> + Invio). Se in Console compare l&apos;avviso di cliccare su{' '}
+                    <strong>Tesseramenti in Bozza</strong> o cambiare pagina, fallo senza chiudere la Console: partirà da solo.
                   </li>
                   <li>
                     Al termine scaricherà <span className="font-mono text-zinc-200">acsi_tesserati_completi.json</span>: caricalo in{' '}

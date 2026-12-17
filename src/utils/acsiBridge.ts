@@ -183,7 +183,13 @@ export function buildAcsiExtractorScript(options: AcsiExtractorOptions): string 
     return;
   }
 
-  const normalizeSameAcsiOrigin = (urlStr) => {
+  try {
+    if (typeof performance?.setResourceTimingBufferSize === 'function') {
+      performance.setResourceTimingBufferSize(1000);
+    }
+  } catch {}
+
+  const normalizeOrigin = (urlStr) => {
     try {
       const u = new URL(urlStr, window.location.origin);
       if (
@@ -204,11 +210,89 @@ export function buildAcsiExtractorScript(options: AcsiExtractorOptions): string 
       const entries = performance.getEntriesByType('resource') || [];
       const hit = [...entries].reverse().find((e) =>
         typeof e.name === 'string' &&
-        (e.name.includes('enrolled-user-draft/index') || e.name.includes('enrolled-user-draft/'))
+        (e.name.includes('enrolled-user-draft/index') ||
+          e.name.includes('enrolled-user-draft/') ||
+          e.name.includes('enrolled-user/index'))
       );
       if (hit) return hit.name;
     } catch {}
     return '';
+  };
+
+  const detectCandidateBasesFromPerformance = () => {
+    const found = [];
+    try {
+      const entries = performance.getEntriesByType('resource') || [];
+      for (const e of [...entries].reverse()) {
+        if (typeof e.name !== 'string') continue;
+        const isApiCall =
+          e.initiatorType === 'fetch' ||
+          e.initiatorType === 'xmlhttprequest' ||
+          /\\/api(\\/|$)/i.test(e.name);
+        if (!isApiCall) continue;
+        try {
+          const u = new URL(e.name, window.location.origin);
+          if (!/acsionline\\.org$/i.test(u.hostname)) continue;
+          const m = u.pathname.match(/^(.*?\\/api(?:\\/v\\d+)?)(\\/|$)/i);
+          if (m && m[1]) {
+            found.push(u.origin + m[1]);
+          } else if (u.hostname.startsWith('api.')) {
+            found.push(u.origin);
+            found.push(u.origin + '/api');
+          }
+        } catch {}
+      }
+    } catch {}
+    return found;
+  };
+
+  const detectFromLoadedScripts = async () => {
+    const bases = [];
+    let draftRelPath = '';
+    try {
+      const scripts = [...document.querySelectorAll('script[src]')]
+        .map((s) => s.src)
+        .filter((src) => {
+          try {
+            return new URL(src, window.location.origin).origin === window.location.origin;
+          } catch {
+            return false;
+          }
+        });
+      for (const src of scripts.slice(0, 15)) {
+        try {
+          const res = await fetch(src);
+          if (!res.ok) continue;
+          const txt = await res.text();
+          if (!txt.includes('enrolled-user') && !txt.includes('acsionline')) continue;
+          const urlMatches = txt.match(/https?:\\/\\/[a-z0-9.-]*acsionline\\.org(?:\\/[a-z0-9._~:/?#[\\]@!$&'()*+,;=-]*)?/gi) || [];
+          for (const raw of urlMatches) {
+            try {
+              const u = new URL(raw);
+              if (/\\/api/i.test(u.pathname) || u.hostname.startsWith('api.')) {
+                const apiMatch = u.pathname.match(/^(.*?\\/api(?:\\/v\\d+)?)(\\/|$)/i);
+                bases.push(apiMatch ? u.origin + apiMatch[1] : u.origin + u.pathname.replace(/\\/+$/, ''));
+              }
+            } catch {}
+          }
+          const envMatches = txt.match(/(?:apiUrl|apiBase|baseURL|api_url|VUE_APP_API[^:=]*|VITE_API[^:=]*)\\s*[:=]\\s*['"]([^'"]+)['"]/gi) || [];
+          for (const em of envMatches) {
+            const qm = em.match(/['"]([^'"]+)['"]/);
+            if (qm && qm[1]) {
+              try {
+                const resolved = new URL(qm[1], window.location.origin);
+                bases.push(resolved.toString().replace(/\\/+$/, ''));
+              } catch {}
+            }
+          }
+          const pathMatch = txt.match(/['"]([^'"]*enrolled-user-draft\\/index)['"]/);
+          if (pathMatch && pathMatch[1]) {
+            draftRelPath = pathMatch[1];
+          }
+        } catch {}
+      }
+    } catch {}
+    return { bases, draftRelPath };
   };
 
   const detectToken = () => {
@@ -237,6 +321,209 @@ export function buildAcsiExtractorScript(options: AcsiExtractorOptions): string 
   };
 
   let authHeader = detectToken();
+
+  const waitForLiveEnrolledRequest = () =>
+    new Promise((resolve, reject) => {
+      console.warn(
+        '[DIS_ASTER ACSI] Clicca ora nel menu di ACSI su "Tesseramenti in Bozza" (oppure cambia pagina 1 -> 2 o premi Cerca): catturo la richiesta in automatico!'
+      );
+      let settled = false;
+      const origFetch = window.fetch.bind(window);
+      const origOpen = XMLHttpRequest.prototype.open;
+      const origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+      const origSend = XMLHttpRequest.prototype.send;
+
+      const cleanup = () => {
+        window.fetch = origFetch;
+        XMLHttpRequest.prototype.open = origOpen;
+        XMLHttpRequest.prototype.setRequestHeader = origSetHeader;
+        XMLHttpRequest.prototype.send = origSend;
+      };
+
+      const timeoutId = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          reject(new Error('Tempo scaduto in attesa che venga aperta la lista Tesseramenti in Bozza.'));
+        }
+      }, 180000);
+
+      const maybeCapture = (rawUrl, capturedAuth) => {
+        if (settled || !rawUrl) return;
+        const urlStr = String(rawUrl);
+        const matchesEnrolled = /enrolled-user(-draft)?\\/(index|list)/i.test(urlStr);
+        const matchesPagedClub =
+          /idsportingclub=/i.test(urlStr) &&
+          /page=/i.test(urlStr) &&
+          !/\\/view\\b/i.test(urlStr);
+        if (!matchesEnrolled && !matchesPagedClub) return;
+        settled = true;
+        clearTimeout(timeoutId);
+        cleanup();
+        resolve({ url: urlStr, auth: capturedAuth || '' });
+      };
+
+      const readHeaderFromHeaders = (headersObj, name) => {
+        if (!headersObj) return '';
+        try {
+          if (typeof headersObj.get === 'function') {
+            return headersObj.get(name) || headersObj.get(name.toLowerCase()) || '';
+          }
+          for (const k of Object.keys(headersObj)) {
+            if (k.toLowerCase() === name.toLowerCase()) return String(headersObj[k] || '');
+          }
+        } catch {}
+        return '';
+      };
+
+      window.fetch = function (input, init) {
+        try {
+          const u = typeof input === 'string' ? input : input?.url || '';
+          const a = readHeaderFromHeaders(init?.headers, 'authorization') || readHeaderFromHeaders(input?.headers, 'authorization');
+          maybeCapture(u, a);
+        } catch {}
+        return origFetch(input, init);
+      };
+
+      XMLHttpRequest.prototype.open = function (method, url) {
+        try {
+          this.__disUrl = url;
+          this.__disHeaders = {};
+        } catch {}
+        return origOpen.apply(this, arguments);
+      };
+
+      XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
+        try {
+          if (this.__disHeaders) this.__disHeaders[String(k).toLowerCase()] = String(v);
+        } catch {}
+        return origSetHeader.apply(this, arguments);
+      };
+
+      XMLHttpRequest.prototype.send = function () {
+        try {
+          maybeCapture(this.__disUrl, this.__disHeaders?.authorization || '');
+        } catch {}
+        return origSend.apply(this, arguments);
+      };
+    });
+
+  const buildFetchHeaders = () => {
+    const h = { Accept: 'application/json' };
+    if (authHeader) h.Authorization = authHeader;
+    return h;
+  };
+
+  const fetchJson = async (url) => {
+    const targetUrl = normalizeOrigin(url);
+    const res = await fetch(targetUrl, {
+      method: 'GET',
+      mode: 'cors',
+      credentials: 'same-origin',
+      headers: buildFetchHeaders(),
+    });
+    if (!res.ok) {
+      const err = new Error('HTTP ' + res.status + ' su ' + targetUrl);
+      err.status = res.status;
+      throw err;
+    }
+    return res.json();
+  };
+
+  const detectedUrl = detectIndexUrl();
+  let apiPrefix = '';
+  let indexPath = '/enrolled-user-draft/index';
+  let baseQuery = new URLSearchParams({ idsportingclub: CLUB_ID });
+  let firstPageJson = null;
+
+  if (detectedUrl) {
+    try {
+      const u = new URL(normalizeOrigin(detectedUrl));
+      const m = u.pathname.match(/^(.*?)(\\/enrolled-user(?:-draft)?\\/index)/i);
+      if (m) {
+        apiPrefix = m[1] ? u.origin + m[1] : u.origin;
+        indexPath = m[2];
+        baseQuery = new URLSearchParams(u.search);
+      } else {
+        apiPrefix = (u.origin + u.pathname.replace(/\\/enrolled-user-draft\\/.*$/, '')).replace(/\\/+$/, '');
+      }
+    } catch {}
+  }
+
+  if (!apiPrefix) {
+    console.log('[DIS_ASTER ACSI] Ricerca automatica indirizzo API ACSI in corso...');
+    const perfBases = detectCandidateBasesFromPerformance();
+    const scriptInfo = await detectFromLoadedScripts();
+    if (scriptInfo.draftRelPath) {
+      const rel = scriptInfo.draftRelPath.startsWith('/') ? scriptInfo.draftRelPath : '/' + scriptInfo.draftRelPath;
+      if (rel.includes('/enrolled-user')) indexPath = rel;
+    }
+    const candidates = [
+      ...new Set(
+        [
+          ...perfBases,
+          ...scriptInfo.bases,
+          normalizeOrigin(FALLBACK_API_BASE),
+          window.location.origin + '/api',
+          window.location.origin + '/api/v1',
+          window.location.origin + '/be/api',
+          window.location.origin + '/backend/api',
+          window.location.origin,
+          'https://api.acsionline.org/api',
+          'https://api.acsionline.org',
+        ]
+          .map((b) => normalizeOrigin(String(b || '').replace(/\\/+$/, '')))
+          .filter(Boolean)
+      ),
+    ];
+
+    for (const candidate of candidates) {
+      const cleanBase = candidate.replace(/\\/+$/, '');
+      const cleanPath = indexPath.startsWith('/') ? indexPath : '/' + indexPath;
+      const probePath =
+        cleanBase.endsWith('/api') && cleanPath.startsWith('/api/')
+          ? cleanPath.slice(4)
+          : cleanPath;
+      const q = new URLSearchParams(baseQuery);
+      q.set('page', '1');
+      if (!q.get('idsportingclub')) q.set('idsportingclub', CLUB_ID);
+      const testUrl = cleanBase + probePath + '?' + q.toString();
+      try {
+        firstPageJson = await fetchJson(testUrl);
+        apiPrefix = cleanBase;
+        indexPath = probePath;
+        break;
+      } catch (err) {
+        if (err && (err.status === 401 || err.status === 403)) {
+          apiPrefix = cleanBase;
+          indexPath = probePath;
+          break;
+        }
+      }
+    }
+  }
+
+  if (!apiPrefix || (!firstPageJson && !authHeader)) {
+    try {
+      const live = await waitForLiveEnrolledRequest();
+      if (live.auth && !authHeader) authHeader = live.auth;
+      const u = new URL(normalizeOrigin(live.url));
+      const m = u.pathname.match(/^(.*?)(\\/enrolled-user(?:-draft)?\\/(?:index|list))/i);
+      if (m) {
+        apiPrefix = (m[1] ? u.origin + m[1] : u.origin).replace(/\\/+$/, '');
+        indexPath = m[2];
+      } else {
+        const lastSlash = u.pathname.lastIndexOf('/');
+        apiPrefix = (u.origin + (lastSlash > 0 ? u.pathname.slice(0, lastSlash) : '')).replace(/\\/+$/, '');
+        indexPath = lastSlash >= 0 ? u.pathname.slice(lastSlash) : u.pathname;
+      }
+      baseQuery = new URLSearchParams(u.search);
+    } catch (waitErr) {
+      console.error('[DIS_ASTER ACSI]', waitErr);
+      return;
+    }
+  }
+
   if (!authHeader) {
     const entered = window.prompt(
       'Incolla il token Authorization (Bearer ...) copiato da Rete -> Intestazioni -> authorization:'
@@ -248,46 +535,17 @@ export function buildAcsiExtractorScript(options: AcsiExtractorOptions): string 
     authHeader = entered.trim().startsWith('Bearer ') ? entered.trim() : 'Bearer ' + entered.trim();
   }
 
-  const detectedUrl = detectIndexUrl();
-  let apiPrefix = normalizeSameAcsiOrigin(FALLBACK_API_BASE);
-  let baseQuery = new URLSearchParams({ idsportingclub: CLUB_ID });
-  if (detectedUrl) {
-    try {
-      const u = new URL(normalizeSameAcsiOrigin(detectedUrl));
-      apiPrefix = (u.origin + u.pathname.replace(/\\/enrolled-user-draft\\/.*$/, '')).replace(/\\/+$/, '');
-      if (detectedUrl.includes('enrolled-user-draft/index')) {
-        baseQuery = new URLSearchParams(u.search);
-      }
-    } catch {}
-  }
-
-  const fetchJson = async (url) => {
-    const targetUrl = normalizeSameAcsiOrigin(url);
-    const res = await fetch(targetUrl, {
-      method: 'GET',
-      mode: 'cors',
-      credentials: 'same-origin',
-      headers: {
-        Authorization: authHeader,
-        Accept: 'application/json',
-      },
-    });
-    if (!res.ok) {
-      throw new Error('HTTP ' + res.status + ' su ' + targetUrl);
-    }
-    return res.json();
-  };
-
+  const viewPath = indexPath.replace(/\\/(index|list)$/i, '/view');
   const rows = [];
-  console.log('[DIS_ASTER ACSI] Avvio estrazione pagine: 1..' + TOTAL_PAGES + ' da ' + apiPrefix);
+  console.log('[DIS_ASTER ACSI] Avvio estrazione pagine: 1..' + TOTAL_PAGES + ' da ' + apiPrefix + indexPath);
 
   try {
     for (let page = 1; page <= TOTAL_PAGES; page++) {
       const q = new URLSearchParams(baseQuery);
       q.set('page', String(page));
       if (!q.get('idsportingclub')) q.set('idsportingclub', CLUB_ID);
-      const listUrl = apiPrefix + '/enrolled-user-draft/index?' + q.toString();
-      const json = await fetchJson(listUrl);
+      const listUrl = apiPrefix + indexPath + '?' + q.toString();
+      const json = page === 1 && firstPageJson ? firstPageJson : await fetchJson(listUrl);
       const pageItems = Array.isArray(json?.data)
         ? json.data
         : Array.isArray(json?.data?.data)
@@ -313,10 +571,10 @@ export function buildAcsiExtractorScript(options: AcsiExtractorOptions): string 
         try {
           const dq = new URLSearchParams({
             id: String(id),
-            idsportingclub: CLUB_ID,
+            idsportingclub: baseQuery.get('idsportingclub') || CLUB_ID,
             enrolledstate: ENROLLED_STATE,
           });
-          const detail = await fetchJson(apiPrefix + '/enrolled-user-draft/view?' + dq.toString());
+          const detail = await fetchJson(apiPrefix + viewPath + '?' + dq.toString());
           const detailObj = detail?.data && typeof detail.data === 'object' ? detail.data : detail;
           rows[i] = { ...item, ...(detailObj && !Array.isArray(detailObj) ? detailObj : {}), detail: detailObj };
         } catch (err) {

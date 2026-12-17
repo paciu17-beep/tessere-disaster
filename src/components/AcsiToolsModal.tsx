@@ -670,7 +670,7 @@ export function AcsiToolsModal({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-zinc-300 mb-1">
-                    Pagine totali (metti 1 per prova veloce, 82 per tutte)
+                    Pagine totali (1 = solo 15 soci · 82 = tutti)
                   </label>
                   <input
                     type="number"

@@ -689,7 +689,7 @@ export function buildAcsiExtractorScript(options: AcsiExtractorOptions): string 
       if (pageItems.length === 0) break;
       rows.push(...pageItems);
       console.log('[DIS_ASTER ACSI] Pagina ' + page + '/' + TOTAL_PAGES + ' -> ' + rows.length + ' tesserati');
-      const lastPage = json?.last_page || json?.data?.last_page;
+      const lastPage = json?.last_page || json?.data?.last_page || json?.meta?.last_page;
       if (typeof lastPage === 'number' && page >= lastPage) break;
       await new Promise((r) => setTimeout(r, 120));
     }
@@ -746,19 +746,150 @@ export function buildAcsiExtractorScript(options: AcsiExtractorOptions): string 
       return out;
     };
 
-    let resolvedViewBuilder = null;
+    const waitForLiveDetailCapture = (rowList) =>
+      new Promise((resolve) => {
+        console.warn(
+          '[DIS_ASTER ACSI] Clicca ORA una volta sull’icona BLU (scheda) di un socio nella tabella ACSI: catturo la scheda completa e scarico email/cellulare per tutti!'
+        );
+        let settled = false;
+        const origFetch = window.fetch.bind(window);
+        const origOpen = XMLHttpRequest.prototype.open;
+        const origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+        const origSend = XMLHttpRequest.prototype.send;
+
+        const cleanup = () => {
+          window.fetch = origFetch;
+          XMLHttpRequest.prototype.open = origOpen;
+          XMLHttpRequest.prototype.setRequestHeader = origSetHeader;
+          XMLHttpRequest.prototype.send = origSend;
+        };
+
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            cleanup();
+            resolve(null);
+          }
+        }, 90000);
+
+        const matchRowInText = (text) => {
+          if (!text) return null;
+          for (const r of rowList) {
+            const candidates = [r?.id, r?.idenrolleduser, r?.id_enrolled_user, r?.taxcode]
+              .map((v) => (v === undefined || v === null ? '' : String(v).trim()))
+              .filter((v) => v.length >= 4);
+            for (const tok of candidates) {
+              if (text.includes(tok)) return { row: r, token: tok };
+            }
+          }
+          return null;
+        };
+
+        const maybeCapture = (method, rawUrl, headersObj, bodyStr) => {
+          if (settled || !rawUrl) return;
+          const urlStr = normalizeOrigin(String(rawUrl));
+          if (/enrolled-user(?:-draft)?\\/(?:index|list)/i.test(urlStr)) return;
+          const hit = matchRowInText(urlStr + ' ' + (bodyStr || ''));
+          const isDetailHint = /enrolled-user|view|edit|show|detail|member|user/i.test(urlStr);
+          if (!hit && !isDetailHint) return;
+          if (!hit) return;
+          settled = true;
+          clearTimeout(timer);
+          cleanup();
+          resolve({
+            method: String(method || 'GET').toUpperCase(),
+            url: urlStr,
+            token: hit.token,
+            body: bodyStr ? String(bodyStr) : '',
+            headers: headersObj || {},
+          });
+        };
+
+        const headersToObj = (h) => {
+          const out = {};
+          if (!h) return out;
+          try {
+            if (typeof h.forEach === 'function') {
+              h.forEach((v, k) => { out[k] = v; });
+            } else {
+              for (const k of Object.keys(h)) out[k] = String(h[k]);
+            }
+          } catch {}
+          return out;
+        };
+
+        window.fetch = function (input, init) {
+          try {
+            const u = typeof input === 'string' ? input : input?.url || '';
+            const m = init?.method || input?.method || 'GET';
+            const b = typeof init?.body === 'string' ? init.body : '';
+            const h = { ...headersToObj(input?.headers), ...headersToObj(init?.headers) };
+            maybeCapture(m, u, h, b);
+          } catch {}
+          return origFetch(input, init);
+        };
+
+        XMLHttpRequest.prototype.open = function (method, url) {
+          try {
+            this.__disDMethod = method;
+            this.__disDUrl = url;
+            this.__disDHeaders = {};
+          } catch {}
+          return origOpen.apply(this, arguments);
+        };
+
+        XMLHttpRequest.prototype.setRequestHeader = function (k, v) {
+          try {
+            if (this.__disDHeaders) this.__disDHeaders[String(k)] = String(v);
+          } catch {}
+          return origSetHeader.apply(this, arguments);
+        };
+
+        XMLHttpRequest.prototype.send = function (body) {
+          try {
+            const b = typeof body === 'string' ? body : '';
+            maybeCapture(this.__disDMethod, this.__disDUrl, this.__disDHeaders, b);
+          } catch {}
+          return origSend.apply(this, arguments);
+        };
+      });
+
+    let resolvedDetailRunner = null;
     if (INCLUDE_DETAILS && rows.length > 0) {
       console.log('[DIS_ASTER ACSI] Scaricamento dettagli (email/telefono) per ' + rows.length + ' schede...');
       const clubParam = baseQuery.get('idsportingclub') || CLUB_ID;
       let perfViewBase = '';
       try {
         const entries = performance.getEntriesByType('resource') || [];
-        const vHit = [...entries].reverse().find((e) => typeof e.name === 'string' && /\\/enrolled-user(?:-draft)?\\/(?:view|show|detail)/i.test(e.name));
+        const vHit = [...entries].reverse().find((e) => typeof e.name === 'string' && /\\/enrolled-user(?:-draft)?\\/(?:view|edit|show|detail|get)/i.test(e.name));
         if (vHit) {
           const vu = new URL(normalizeOrigin(vHit.name));
           perfViewBase = vu.origin + vu.pathname.replace(/\\/\\d+$/, '');
         }
       } catch {}
+
+      const buildUrlRunners = (rid, itemState) => {
+        const urls = [
+          ...(perfViewBase
+            ? [
+                perfViewBase + '?' + new URLSearchParams({ id: String(rid), idsportingclub: clubParam, ...(itemState ? { enrolledstate: String(itemState) } : {}) }).toString(),
+                perfViewBase + '?' + new URLSearchParams({ id: String(rid), idsportingclub: clubParam }).toString(),
+                perfViewBase + '/' + encodeURIComponent(String(rid)),
+              ]
+            : []),
+          apiPrefix + viewPath + '?' + new URLSearchParams({ id: String(rid), idsportingclub: clubParam, enrolledstate: String(itemState) }).toString(),
+          apiPrefix + viewPath + '?' + new URLSearchParams({ id: String(rid), idsportingclub: clubParam }).toString(),
+          apiPrefix + viewPath + '?' + new URLSearchParams({ id: String(rid) }).toString(),
+          apiPrefix + viewPath + '/' + encodeURIComponent(String(rid)) + '?' + new URLSearchParams({ idsportingclub: clubParam }).toString(),
+          apiPrefix + viewPath + '/' + encodeURIComponent(String(rid)),
+          apiPrefix + viewPath.replace(/\\/view$/i, '/edit') + '?' + new URLSearchParams({ id: String(rid), idsportingclub: clubParam }).toString(),
+          apiPrefix + viewPath.replace(/\\/view$/i, '/edit') + '/' + encodeURIComponent(String(rid)),
+          apiPrefix + '/enrolled-user/view?' + new URLSearchParams({ id: String(rid), idsportingclub: clubParam }).toString(),
+          apiPrefix + '/enrolled-user/edit?' + new URLSearchParams({ id: String(rid), idsportingclub: clubParam }).toString(),
+          apiPrefix + '/enrolled-user-draft/show?' + new URLSearchParams({ id: String(rid), idsportingclub: clubParam }).toString(),
+        ];
+        return urls;
+      };
 
       for (let i = 0; i < rows.length; i++) {
         const item = rows[i];
@@ -766,30 +897,12 @@ export function buildAcsiExtractorScript(options: AcsiExtractorOptions): string 
         if (!id) continue;
         const itemState = item?.enrolledstate || item?.state || baseQuery.get('enrolledstate') || ENROLLED_STATE;
 
-        const builders = resolvedViewBuilder
-          ? [resolvedViewBuilder]
-          : [
-              ...(perfViewBase
-                ? [
-                    (rid) => perfViewBase + '?' + new URLSearchParams({ id: String(rid), idsportingclub: clubParam, ...(itemState ? { enrolledstate: String(itemState) } : {}) }).toString(),
-                    (rid) => perfViewBase + '?' + new URLSearchParams({ id: String(rid), idsportingclub: clubParam }).toString(),
-                    (rid) => perfViewBase + '/' + encodeURIComponent(String(rid)),
-                  ]
-                : []),
-              (rid) => apiPrefix + viewPath + '?' + new URLSearchParams({ id: String(rid), idsportingclub: clubParam, enrolledstate: String(itemState) }).toString(),
-              (rid) => apiPrefix + viewPath + '?' + new URLSearchParams({ id: String(rid), idsportingclub: clubParam }).toString(),
-              (rid) => apiPrefix + viewPath + '?' + new URLSearchParams({ id: String(rid) }).toString(),
-              (rid) => apiPrefix + viewPath + '/' + encodeURIComponent(String(rid)) + '?' + new URLSearchParams({ idsportingclub: clubParam }).toString(),
-              (rid) => apiPrefix + viewPath + '/' + encodeURIComponent(String(rid)),
-              (rid) => apiPrefix + '/enrolled-user/view?' + new URLSearchParams({ id: String(rid), idsportingclub: clubParam }).toString(),
-              (rid) => apiPrefix + '/enrolled-user-draft/show?' + new URLSearchParams({ id: String(rid), idsportingclub: clubParam }).toString(),
-            ];
-
         let loaded = false;
         let lastErr = null;
-        for (const buildUrl of builders) {
+
+        if (resolvedDetailRunner) {
           try {
-            const rawDetail = await fetchJson(buildUrl(id));
+            const rawDetail = await resolvedDetailRunner(id, item);
             const detailObj = unwrapDetailObject(rawDetail);
             const flatDetail = extractDetailContacts(detailObj, {});
             rows[i] = {
@@ -798,22 +911,82 @@ export function buildAcsiExtractorScript(options: AcsiExtractorOptions): string 
               ...(detailObj && typeof detailObj === 'object' && !Array.isArray(detailObj) ? detailObj : {}),
               detail: rawDetail,
             };
-            resolvedViewBuilder = buildUrl;
             loaded = true;
-            if (i === 0) {
-              console.log('[DIS_ASTER ACSI] Endpoint dettaglio OK:', buildUrl(id));
-            }
-            break;
           } catch (err) {
             lastErr = err;
           }
-        }
-        if (!loaded) {
-          if (i === 0) {
-            console.warn('[DIS_ASTER ACSI] Nessun endpoint dettaglio ha risposto (email/tel non trovati automaticamente):', lastErr);
-          } else {
-            console.warn('[DIS_ASTER ACSI] Dettaglio saltato per ID ' + id, lastErr);
+        } else {
+          const candidates = buildUrlRunners(id, itemState);
+          for (let idx = 0; idx < candidates.length; idx++) {
+            const candidateUrl = candidates[idx];
+            try {
+              const rawDetail = await fetchJson(candidateUrl);
+              const detailObj = unwrapDetailObject(rawDetail);
+              const flatDetail = extractDetailContacts(detailObj, {});
+              rows[i] = {
+                ...item,
+                ...(flatDetail && typeof flatDetail === 'object' ? flatDetail : {}),
+                ...(detailObj && typeof detailObj === 'object' && !Array.isArray(detailObj) ? detailObj : {}),
+                detail: rawDetail,
+              };
+              const runnerIdx = idx;
+              resolvedDetailRunner = async (nextId, nextItem) => {
+                const st = nextItem?.enrolledstate || nextItem?.state || baseQuery.get('enrolledstate') || ENROLLED_STATE;
+                return fetchJson(buildUrlRunners(nextId, st)[runnerIdx]);
+              };
+              loaded = true;
+              console.log('[DIS_ASTER ACSI] Endpoint scheda completa OK:', candidateUrl);
+              break;
+            } catch (err) {
+              lastErr = err;
+            }
           }
+
+          if (!loaded && i === 0) {
+            const captured = await waitForLiveDetailCapture(rows);
+            if (captured) {
+              console.log('[DIS_ASTER ACSI] Scheda catturata dal clic:', captured.method, captured.url);
+              const makeRunner = (cap) => async (nextId, nextItem) => {
+                const replacement = cap.token === String(nextItem?.taxcode || '')
+                  ? String(nextItem?.taxcode || nextId)
+                  : String(nextId);
+                const nextUrl = cap.url.split(cap.token).join(encodeURIComponent(replacement));
+                const nextBody = cap.body ? cap.body.split(cap.token).join(replacement) : undefined;
+                const hdrs = { Accept: 'application/json', ...(cap.headers || {}) };
+                if (authHeader && !hdrs.Authorization && !hdrs.authorization) {
+                  hdrs.Authorization = authHeader;
+                }
+                const res = await fetch(nextUrl, {
+                  method: cap.method || 'GET',
+                  mode: 'cors',
+                  credentials: 'same-origin',
+                  headers: hdrs,
+                  ...(nextBody && cap.method !== 'GET' && cap.method !== 'HEAD' ? { body: nextBody } : {}),
+                });
+                if (!res.ok) throw new Error('HTTP ' + res.status + ' su ' + nextUrl);
+                return res.json();
+              };
+              resolvedDetailRunner = makeRunner(captured);
+              try {
+                const rawDetail = await resolvedDetailRunner(id, item);
+                const detailObj = unwrapDetailObject(rawDetail);
+                const flatDetail = extractDetailContacts(detailObj, {});
+                rows[i] = {
+                  ...item,
+                  ...(flatDetail && typeof flatDetail === 'object' ? flatDetail : {}),
+                  ...(detailObj && typeof detailObj === 'object' && !Array.isArray(detailObj) ? detailObj : {}),
+                  detail: rawDetail,
+                };
+                loaded = true;
+              } catch (err) {
+                lastErr = err;
+              }
+            }
+          }
+        }
+
+        if (!loaded) {
+          console.warn('[DIS_ASTER ACSI] Dettaglio saltato per ID ' + id, lastErr);
         }
         if ((i + 1) % 25 === 0) {
           console.log('[DIS_ASTER ACSI] Dettagli: ' + (i + 1) + '/' + rows.length);

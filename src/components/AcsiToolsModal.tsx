@@ -114,7 +114,7 @@ export function AcsiToolsModal({
   const [clubId, setClubId] = useState('129056');
   const [apiBaseUrl, setApiBaseUrl] = useState('https://www.acsionline.org/api');
   const [enrolledState, setEnrolledState] = useState('In Bozza');
-  const [totalPages, setTotalPages] = useState('82');
+  const [totalPages, setTotalPages] = useState('200');
   const [includeDetails, setIncludeDetails] = useState(true);
 
   // Bulk JSON import
@@ -670,7 +670,7 @@ export function AcsiToolsModal({
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-zinc-300 mb-1">
-                    Pagine totali (1 = solo 15 soci · 82 = tutti)
+                    Pagine max (1 = 15 soci · 200 = tutte, si ferma in automatico)
                   </label>
                   <input
                     type="number"

@@ -6,6 +6,7 @@ import {
 import type { AssociationSettings, Socio } from '../types';
 import { getSocioBirthInfo } from './codiceFiscaleCodec';
 import { getMembershipExpiryInfo } from './membershipExpiry';
+import { isInLibroSoci } from './progressiviSync';
 
 function triggerPdfDownload(doc: jsPDF, fileName: string): void {
   if (typeof document !== 'undefined' && typeof URL !== 'undefined') {
@@ -471,10 +472,7 @@ export async function generaLibroSociPDF(
         s.dataCessazione?.trim() || s.causaCessazione?.trim()
       );
 
-      const progText =
-        typeof s.numeroProgressivo === 'number'
-          ? String(s.numeroProgressivo)
-          : String(i + 1);
+      const progText = isInLibroSoci(s) ? String(s.numeroProgressivo) : '—';
       const fullName = `${s.cognome || ''} ${s.nome || ''}`.trim() || '—';
       const birthLine =
         birth.luogoNascita || birth.dataNascita

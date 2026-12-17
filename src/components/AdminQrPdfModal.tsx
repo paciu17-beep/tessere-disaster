@@ -41,6 +41,7 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import type { CategoriaSocio, Socio } from '../types';
 import { formatItalianDate } from '../utils/membershipExpiry';
+import { isIssuedAcsiCardNumber } from '../utils/validation';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -426,7 +427,8 @@ export function AdminQrPdfModal({
   const hasExistingProgressivo =
     typeof socio.numeroProgressivo === 'number' &&
     Number.isInteger(socio.numeroProgressivo) &&
-    socio.numeroProgressivo >= 1;
+    socio.numeroProgressivo >= 1 &&
+    isIssuedAcsiCardNumber(socio.numeroTessera);
 
   const [viewMode, setViewMode] = useState<'reader' | 'canvas' | 'crop'>(() =>
     isLegacyWindowsOrBrowser() ? 'reader' : 'canvas'
@@ -1503,6 +1505,12 @@ export function AdminQrPdfModal({
 
       const cleanCat = (categoriaSocioInput.trim() || 'Ordinario').slice(0, 40);
       const cleanTessera = numeroTesseraInput.trim().slice(0, 40);
+      if (!isIssuedAcsiCardNumber(cleanTessera)) {
+        setPdfError(
+          'Per inserire il socio nel Libro Soci è necessario un N. Tessera ACSI nel formato lettera + numero (es. C3048449 o V12592938).'
+        );
+        return;
+      }
       const cleanDelibera = estremiDeliberaInput.trim().slice(0, 120);
 
       libroSociUpdate = {
@@ -2171,7 +2179,7 @@ export function AdminQrPdfModal({
                     htmlFor="qrModalNumeroTessera"
                     className="block text-[11px] font-medium text-zinc-400 mb-1"
                   >
-                    N. Tessera ACSI
+                    N. Tessera ACSI *
                   </label>
                   <input
                     id="qrModalNumeroTessera"
@@ -2179,7 +2187,7 @@ export function AdminQrPdfModal({
                     maxLength={40}
                     value={numeroTesseraInput}
                     onChange={(e) => setNumeroTesseraInput(e.target.value)}
-                    placeholder="Opzionale"
+                    placeholder="es. C3048449"
                     className="w-full px-2.5 py-1.5 bg-[#171a21] border border-[#2d3240] rounded-md text-xs font-mono text-zinc-100 focus:outline-none focus:border-amber-500"
                   />
                 </div>
@@ -2200,6 +2208,11 @@ export function AdminQrPdfModal({
                     className="w-full px-2.5 py-1.5 bg-[#171a21] border border-[#2d3240] rounded-md text-xs text-zinc-100 focus:outline-none focus:border-amber-500"
                   />
                 </div>
+                {!isIssuedAcsiCardNumber(numeroTesseraInput) && (
+                  <p className="sm:col-span-2 lg:col-span-5 text-[11px] text-amber-300">
+                    Per l&apos;iscrizione nel Libro Soci inserisci il codice tessera ACSI emesso nel formato lettera + numero (es. C3048449 o V12592938), oppure deseleziona la casella sopra per salvare solo il QR.
+                  </p>
+                )}
               </div>
             )}
           </div>

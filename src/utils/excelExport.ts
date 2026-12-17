@@ -2,6 +2,7 @@ import * as XLSX from 'xlsx';
 import type { Socio } from '../types';
 import { getSocioBirthInfo } from './codiceFiscaleCodec';
 import { getMembershipExpiryInfo } from './membershipExpiry';
+import { isInLibroSoci } from './progressiviSync';
 
 export function esportaSociExcel(soci: Socio[]): void {
   const orderedSoci = [...soci].sort((a, b) => {
@@ -13,7 +14,7 @@ export function esportaSociExcel(soci: Socio[]): void {
     return ta - tb;
   });
 
-  const rows = orderedSoci.map((s, index) => {
+  const rows = orderedSoci.map((s) => {
     const expiry = getMembershipExpiryInfo(s);
     const birth = getSocioBirthInfo(s);
     const isCessato = Boolean(s.dataCessazione || s.causaCessazione);
@@ -26,8 +27,7 @@ export function esportaSociExcel(soci: Socio[]): void {
       : 'Da incassare';
 
     return {
-      'N. Progressivo':
-        typeof s.numeroProgressivo === 'number' ? s.numeroProgressivo : index + 1,
+      'N. Progressivo': isInLibroSoci(s) ? (s.numeroProgressivo as number) : '',
       Cognome: s.cognome,
       Nome: s.nome,
       'Codice Fiscale': s.cf,

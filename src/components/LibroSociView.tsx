@@ -30,6 +30,8 @@ import {
 } from '../utils/socioSorting';
 import {
   buildProgressiviOrderPlan,
+  isEligibleForLibroSoci,
+  isInLibroSoci,
   reorderProgressiviByImmissione,
 } from '../utils/progressiviSync';
 
@@ -61,14 +63,6 @@ const ROWS_PER_PAGE = 50;
 
 function isSocioCessato(s: Socio): boolean {
   return Boolean(s.dataCessazione?.trim() || s.causaCessazione?.trim());
-}
-
-function isInLibroSoci(s: Socio): boolean {
-  return (
-    typeof s.numeroProgressivo === 'number' &&
-    Number.isInteger(s.numeroProgressivo) &&
-    s.numeroProgressivo >= 1
-  );
 }
 
 function sortChronoProgressivo(list: Socio[]): Socio[] {
@@ -116,9 +110,15 @@ export function LibroSociView({
   const [includeUnnumberedOnReorder, setIncludeUnnumberedOnReorder] = useState(false);
   const [isReorderingProgressivi, setIsReorderingProgressivi] = useState(false);
 
+  const eligibleSoci = useMemo(
+    () => soci.filter(isEligibleForLibroSoci),
+    [soci]
+  );
+
   const filterList = (source: Socio[]): Socio[] => {
     const q = searchQuery.trim().toLowerCase();
     const scoped = source.filter((s) => {
+      if (!isEligibleForLibroSoci(s)) return false;
       if (scope === 'enrolled' && !isInLibroSoci(s)) return false;
       if (scope === 'active' && isSocioCessato(s)) return false;
       if (scope === 'ceased' && !isSocioCessato(s)) return false;
@@ -139,8 +139,7 @@ export function LibroSociView({
         (s.estremiDelibera || '').toLowerCase().includes(q) ||
         birth.luogoNascita.toLowerCase().includes(q) ||
         birth.dataNascita.toLowerCase().includes(q) ||
-        (typeof s.numeroProgressivo === 'number' &&
-          String(s.numeroProgressivo).includes(q))
+        (isInLibroSoci(s) && String(s.numeroProgressivo).includes(q))
       );
     });
     const baseSorted = sortChronoProgressivo(scoped);
@@ -150,29 +149,32 @@ export function LibroSociView({
   };
 
   const enrolledCount = useMemo(
-    () => soci.filter((s) => isInLibroSoci(s)).length,
-    [soci]
+    () => eligibleSoci.filter((s) => isInLibroSoci(s)).length,
+    [eligibleSoci]
   );
 
   const activeEnrolledCount = useMemo(
-    () => soci.filter((s) => isInLibroSoci(s) && !isSocioCessato(s)).length,
-    [soci]
+    () =>
+      eligibleSoci.filter((s) => isInLibroSoci(s) && !isSocioCessato(s)).length,
+    [eligibleSoci]
   );
 
   const regularQuotaCount = useMemo(
     () =>
-      soci.filter((s) => !isSocioCessato(s) && Boolean(s.quotaPagata)).length,
-    [soci]
+      eligibleSoci.filter(
+        (s) => !isSocioCessato(s) && Boolean(s.quotaPagata)
+      ).length,
+    [eligibleSoci]
   );
 
   const ceasedCount = useMemo(
-    () => soci.filter((s) => isSocioCessato(s)).length,
-    [soci]
+    () => eligibleSoci.filter((s) => isSocioCessato(s)).length,
+    [eligibleSoci]
   );
 
   const filteredSoci = useMemo(
-    () => filterList(soci),
-    [soci, scope, categoryFilter, searchQuery, sortMode]
+    () => filterList(eligibleSoci),
+    [eligibleSoci, scope, categoryFilter, searchQuery, sortMode]
   );
 
   const totalPages = Math.max(1, Math.ceil(filteredSoci.length / ROWS_PER_PAGE));
@@ -186,7 +188,7 @@ export function LibroSociView({
   const getFilterLabel = (): string => {
     const scopeNames: Record<LibroScope, string> = {
       enrolled: 'Iscritti Libro Soci (numerati)',
-      all: 'Tutti i tesserati',
+      all: 'Tutti con tessera ACSI emessa',
       active: 'Solo soci attivi',
       ceased: 'Solo cessati (storico)',
     };
@@ -201,7 +203,7 @@ export function LibroSociView({
   };
 
   const handleDownloadPdf = async () => {
-    if (isGeneratingPdf || soci.length === 0) return;
+    if (isGeneratingPdf || eligibleSoci.length === 0) return;
     setIsGeneratingPdf(true);
     try {
       const fullDataset = await onExportAll();
@@ -223,7 +225,7 @@ export function LibroSociView({
   };
 
   const handleExportExcel = async () => {
-    if (isExportingExcel || soci.length === 0) return;
+    if (isExportingExcel || eligibleSoci.length === 0) return;
     setIsExportingExcel(true);
     try {
       const fullDataset = await onExportAll();
@@ -265,18 +267,22 @@ export function LibroSociView({
     setIsReorderingProgressivi(true);
     try {
       const fullDataset = reorderDataset ?? (await onExportAll());
-      const { total, updated } = await reorderProgressiviByImmissione(
+      const { total, updated, cleared } = await reorderProgressiviByImmissione(
         fullDataset,
         includeUnnumberedOnReorder
       );
       setReorderModalOpen(false);
+      const clearedNote =
+        cleared > 0
+          ? ` Rimossi ${cleared} nominativi senza tessera ACSI emessa (lettera + numero).`
+          : '';
       if (updated === 0) {
         onNotify(
-          `I ${total} numeri progressivi risultano già ordinati per data di immissione.`
+          `I ${total} numeri progressivi risultano già ordinati per data di immissione.${clearedNote}`
         );
       } else {
         onNotify(
-          `Riordinati ${updated} numeri progressivi su ${total} in base alla data di immissione.`
+          `Riordinati ${updated} numeri progressivi su ${total} in base alla data di immissione.${clearedNote}`
         );
       }
     } catch (err) {
@@ -299,7 +305,7 @@ export function LibroSociView({
             Libro Soci Ufficiale APS
           </h1>
           <p className="text-sm text-zinc-400 mt-0.5">
-            Registro cronologico degli associati (art. 15 D.Lgs. 117/2017 · RUNTS) con conservazione dello storico
+            Registro cronologico degli associati con tessera ACSI emessa (formato lettera + numero, es. C3048449 o V12592938 · art. 15 D.Lgs. 117/2017)
           </p>
         </div>
 
@@ -323,7 +329,7 @@ export function LibroSociView({
             )}
           </button>
 
-          {soci.length > 0 && (
+          {eligibleSoci.length > 0 && (
             <button
               type="button"
               disabled={isReorderingProgressivi}
@@ -342,7 +348,7 @@ export function LibroSociView({
 
           <button
             type="button"
-            disabled={soci.length === 0 || isExportingExcel}
+            disabled={eligibleSoci.length === 0 || isExportingExcel}
             onClick={() => void handleExportExcel()}
             className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 bg-[#171a21] hover:bg-zinc-800 disabled:opacity-50 border border-[#272b36] text-zinc-100 text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap"
           >
@@ -356,7 +362,7 @@ export function LibroSociView({
 
           <button
             type="button"
-            disabled={soci.length === 0 || isGeneratingPdf}
+            disabled={eligibleSoci.length === 0 || isGeneratingPdf}
             onClick={() => void handleDownloadPdf()}
             className="inline-flex items-center justify-center gap-2 min-h-[40px] px-4 py-2 bg-amber-500 hover:bg-amber-400 disabled:bg-zinc-700 disabled:text-zinc-400 text-zinc-950 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
           >
@@ -471,7 +477,7 @@ export function LibroSociView({
               {(
                 [
                   { id: 'enrolled', label: `Libro Soci (${enrolledCount})` },
-                  { id: 'all', label: `Tutti (${soci.length})` },
+                  { id: 'all', label: `Tutti (${eligibleSoci.length})` },
                   { id: 'active', label: 'Attivi' },
                   { id: 'ceased', label: `Cessati (${ceasedCount})` },
                 ] as const
@@ -571,25 +577,29 @@ export function LibroSociView({
             <Users className="w-8 h-8 text-zinc-500 mx-auto" />
             <div className="space-y-1">
               <p className="text-sm font-medium text-zinc-200">
-                {scope === 'enrolled' && soci.length > 0 && !searchQuery.trim()
+                {scope === 'enrolled' && eligibleSoci.length > 0 && !searchQuery.trim()
                   ? 'Nessun socio ancora numerato nel Libro Soci.'
+                  : eligibleSoci.length === 0 && !searchQuery.trim()
+                  ? 'Nessun nominativo con tessera ACSI emessa (es. C3048449 o V12592938).'
                   : 'Nessun nominativo corrisponde ai filtri selezionati.'}
               </p>
               <p className="text-xs text-zinc-400">
-                {scope === 'enrolled' && soci.length > 0 && !searchQuery.trim()
-                  ? 'Inserisci il QR Code della tessera dal Lineup oppure seleziona "Tutti" per visualizzare tutte le richieste.'
+                {scope === 'enrolled' && eligibleSoci.length > 0 && !searchQuery.trim()
+                  ? 'Usa "Ordina progressivi" oppure seleziona "Tutti" per visualizzare i soci con tessera ACSI emessa.'
+                  : eligibleSoci.length === 0 && !searchQuery.trim()
+                  ? 'Nel Libro Soci vengono inseriti esclusivamente i nominativi con tessera ACSI nel formato lettera + numero (es. C3048449 o V12592938). Le bozze e le richieste senza tessera restano nel Lineup.'
                   : 'Prova a modificare la ricerca o il filtro attivo.'}
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2">
-              {scope === 'enrolled' && soci.length > 0 && (
+              {scope === 'enrolled' && eligibleSoci.length > 0 && (
                 <>
                   <button
                     type="button"
                     onClick={() => setScope('all')}
                     className="px-3.5 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 text-xs font-medium rounded-lg cursor-pointer"
                   >
-                    Mostra tutti ({soci.length})
+                    Mostra tutti ({eligibleSoci.length})
                   </button>
                   <button
                     type="button"
@@ -1067,7 +1077,7 @@ export function LibroSociView({
                 className="mt-0.5 accent-amber-500 w-4 h-4 shrink-0 cursor-pointer"
               />
               <span>
-                Includi anche i soci ancora <strong className="text-zinc-100">&quot;Da iscrivere&quot;</strong> (assegna loro un numero progressivo in base alla data)
+                Includi anche i soci con tessera ACSI emessa (es. C3048449) non ancora numerati
               </span>
             </label>
 

@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'rea
 import type { User } from 'firebase/auth';
 import {
   collection,
+  deleteField,
   doc,
   serverTimestamp,
   updateDoc,
@@ -64,9 +65,18 @@ import {
 import {
   assignMissingProgressiviByImmissione,
   buildProgressiviOrderPlan,
+  hasValidProgressivo,
+  isEligibleForLibroSoci,
+  isInLibroSoci,
+  needsInvalidProgressivoRemoval,
+  removeInvalidProgressiviFromLibroSoci,
   reorderProgressiviByImmissione,
 } from '../utils/progressiviSync';
-import { isNumericDraftCardNumber, parseExcelRows } from '../utils/validation';
+import {
+  isIssuedAcsiCardNumber,
+  isNumericDraftCardNumber,
+  parseExcelRows,
+} from '../utils/validation';
 import { AcsiToolsModal } from './AcsiToolsModal';
 import { CfBarcode } from './CfBarcode';
 import { TesseraSocioCard } from './TesseraSocioCard';
@@ -97,6 +107,7 @@ interface LineupArchivioProps {
 const FIRESTORE_BATCH_CHUNK = 400;
 const ROWS_PER_PAGE = 25;
 const NUMERIC_DRAFT_MIGRATION_STORAGE_KEY = 'disaster_numeric_drafts_to_bozza_v1';
+const LIBRO_SOCI_ISSUED_ONLY_MIGRATION_KEY = 'disaster_libro_soci_issued_only_v1';
 
 const STANDARD_CAUSE_CESSAZIONE = [
   'Dimissioni volontarie',
@@ -108,14 +119,6 @@ const STANDARD_CAUSE_CESSAZIONE = [
 
 function isSocioCessato(s: Socio): boolean {
   return Boolean(s.dataCessazione?.trim() || s.causaCessazione?.trim());
-}
-
-function isInLibroSoci(s: Socio): boolean {
-  return (
-    typeof s.numeroProgressivo === 'number' &&
-    Number.isInteger(s.numeroProgressivo) &&
-    s.numeroProgressivo >= 1
-  );
 }
 
 function needsNumericDraftToBozzaMigration(s: Socio): boolean {
@@ -163,6 +166,8 @@ export function LineupArchivio({
   const [togglingAltraAssId, setTogglingAltraAssId] = useState<string | null>(null);
   const [isMigratingNumericDrafts, setIsMigratingNumericDrafts] = useState(false);
   const numericDraftAutoRunRef = useRef(false);
+  const [isCleaningInvalidLibroSoci, setIsCleaningInvalidLibroSoci] = useState(false);
+  const invalidLibroAutoRunRef = useRef(false);
   const [downloadingPdfId, setDownloadingPdfId] = useState<string | null>(null);
   const [renewModalSocio, setRenewModalSocio] = useState<Socio | null>(null);
   const [isRenewing, setIsRenewing] = useState(false);
@@ -336,22 +341,36 @@ export function LineupArchivio({
     setIsAssigningProgressivi(true);
     try {
       const fullList = await onExportAll();
-      const { assigned, assignedMap } =
+      const { assigned, cleared, assignedMap, clearedIds } =
         await assignMissingProgressiviByImmissione(fullList);
-      if (assigned === 0) {
-        onNotify('Tutti i soci hanno già un numero progressivo.');
+      if (assigned === 0 && cleared === 0) {
+        onNotify(
+          'Tutti i soci con tessera ACSI emessa (lettera + numero) hanno già un numero progressivo.'
+        );
         return;
       }
 
       setCfLookupResults((prev) =>
         prev.map((item) => {
+          if (clearedIds.has(item.id)) {
+            return { ...item, numeroProgressivo: undefined };
+          }
           const prog = assignedMap.get(item.id);
           return prog ? { ...item, numeroProgressivo: prog } : item;
         })
       );
-      onNotify(
-        `Assegnati ${assigned} numeri progressivi in base alla data di immissione.`
-      );
+      const parts: string[] = [];
+      if (assigned > 0) {
+        parts.push(
+          `Assegnati ${assigned} numeri progressivi in base alla data di immissione.`
+        );
+      }
+      if (cleared > 0) {
+        parts.push(
+          `Rimossi ${cleared} nominativi senza tessera ACSI emessa dal Libro Soci.`
+        );
+      }
+      onNotify(parts.join(' '));
     } finally {
       setIsAssigningProgressivi(false);
     }
@@ -383,24 +402,32 @@ export function LineupArchivio({
     setIsReorderingProgressivi(true);
     try {
       const fullList = reorderDataset ?? (await onExportAll());
-      const { total, updated, assignedMap } = await reorderProgressiviByImmissione(
-        fullList,
-        includeUnnumberedOnReorder
-      );
+      const { total, updated, cleared, assignedMap, clearedIds } =
+        await reorderProgressiviByImmissione(
+          fullList,
+          includeUnnumberedOnReorder
+        );
       setCfLookupResults((prev) =>
         prev.map((item) => {
+          if (clearedIds.has(item.id)) {
+            return { ...item, numeroProgressivo: undefined };
+          }
           const prog = assignedMap.get(item.id);
           return prog ? { ...item, numeroProgressivo: prog } : item;
         })
       );
       setReorderModalOpen(false);
+      const clearedNote =
+        cleared > 0
+          ? ` Rimossi ${cleared} nominativi senza tessera ACSI emessa (lettera + numero).`
+          : '';
       if (updated === 0) {
         onNotify(
-          `I ${total} numeri progressivi risultano già ordinati per data di immissione.`
+          `I ${total} numeri progressivi risultano già ordinati per data di immissione.${clearedNote}`
         );
       } else {
         onNotify(
-          `Riordinati ${updated} numeri progressivi su ${total} in base alla data di immissione.`
+          `Riordinati ${updated} numeri progressivi su ${total} in base alla data di immissione.${clearedNote}`
         );
       }
     } catch (err) {
@@ -720,6 +747,74 @@ export function LineupArchivio({
     }
   }, [isAdmin, loading, soci]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const runRemoveInvalidProgressiviMigration = async (isAutomatic: boolean) => {
+    if (!isAdmin || isCleaningInvalidLibroSoci) return;
+    setIsCleaningInvalidLibroSoci(true);
+    try {
+      const allDocs = await onExportAll();
+      const { cleared, clearedIds } = await removeInvalidProgressiviFromLibroSoci(
+        allDocs
+      );
+      if (cleared === 0) {
+        try {
+          window.localStorage.setItem(LIBRO_SOCI_ISSUED_ONLY_MIGRATION_KEY, 'done');
+        } catch {
+          // ignore storage errors
+        }
+        if (!isAutomatic) {
+          onNotify(
+            'Il Libro Soci contiene già solo tessere ACSI nel formato lettera + numero.'
+          );
+        }
+        return;
+      }
+
+      setCfLookupResults((prev) =>
+        prev.map((item) =>
+          clearedIds.has(item.id)
+            ? { ...item, numeroProgressivo: undefined }
+            : item
+        )
+      );
+      try {
+        window.localStorage.setItem(LIBRO_SOCI_ISSUED_ONLY_MIGRATION_KEY, 'done');
+      } catch {
+        // ignore storage errors
+      }
+      onNotify(
+        `Rimossi dal Libro Soci ${cleared} nominativi senza tessera ACSI emessa (formato lettera + numero).`
+      );
+    } catch (err) {
+      if (!isAutomatic) {
+        onNotify(
+          err instanceof Error
+            ? err.message
+            : 'Errore durante la pulizia dei nominativi non ammessi al Libro Soci.'
+        );
+      }
+    } finally {
+      setIsCleaningInvalidLibroSoci(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isAdmin || loading || soci.length === 0 || invalidLibroAutoRunRef.current) {
+      return;
+    }
+    let alreadyMigrated = false;
+    try {
+      alreadyMigrated =
+        window.localStorage.getItem(LIBRO_SOCI_ISSUED_ONLY_MIGRATION_KEY) === 'done';
+    } catch {
+      alreadyMigrated = false;
+    }
+    const hasVisibleInvalid = soci.some(needsInvalidProgressivoRemoval);
+    if (!alreadyMigrated || hasVisibleInvalid) {
+      invalidLibroAutoRunRef.current = true;
+      void runRemoveInvalidProgressiviMigration(true);
+    }
+  }, [isAdmin, loading, soci]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const handleToggleTesseraAltraAssociazione = async (s: Socio) => {
     if (!isAdmin || togglingAltraAssId) return;
     const nextValue = !s.tesseraAltraAssociazione;
@@ -927,7 +1022,10 @@ export function LineupArchivio({
   );
 
   const unnumberedCount = useMemo(
-    () => soci.filter((s) => !isInLibroSoci(s)).length,
+    () =>
+      soci.filter(
+        (s) => isEligibleForLibroSoci(s) && !hasValidProgressivo(s)
+      ).length,
     [soci]
   );
 
@@ -963,6 +1061,11 @@ export function LineupArchivio({
     [soci]
   );
 
+  const invalidLibroSociPendingCount = useMemo(
+    () => soci.filter(needsInvalidProgressivoRemoval).length,
+    [soci]
+  );
+
   const filteredSoci = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const baseList = q
@@ -977,8 +1080,7 @@ export function LineupArchivio({
             birth.luogoNascita.toLowerCase().includes(q) ||
             birth.dataNascita.toLowerCase().includes(q) ||
             (s.estremiDelibera || '').toLowerCase().includes(q) ||
-            (typeof s.numeroProgressivo === 'number' &&
-              String(s.numeroProgressivo).includes(q))
+            (isInLibroSoci(s) && String(s.numeroProgressivo).includes(q))
           );
         })
       : soci;
@@ -1062,7 +1164,14 @@ export function LineupArchivio({
     setIsExporting(true);
     try {
       const allRows = await onExportAll();
-      esportaSociExcel(allRows);
+      const eligibleRows = allRows.filter(isEligibleForLibroSoci);
+      if (eligibleRows.length === 0) {
+        onNotify(
+          'Nessun nominativo con tessera ACSI emessa (es. C3048449 o V12592938) da esportare nel Libro Soci.'
+        );
+        return;
+      }
+      esportaSociExcel(eligibleRows);
     } finally {
       setIsExporting(false);
     }
@@ -1177,7 +1286,12 @@ export function LineupArchivio({
           const updateFields: Record<string, unknown> = {};
           if (!existing.email && row.email) updateFields.email = row.email;
           if (!existing.telefono && row.telefono) updateFields.telefono = row.telefono;
-          if (!existing.numeroTessera && row.numeroTessera) {
+          if (
+            row.numeroTessera &&
+            (!existing.numeroTessera ||
+              (isNumericDraftCardNumber(existing.numeroTessera) &&
+                !isNumericDraftCardNumber(row.numeroTessera)))
+          ) {
             updateFields.numeroTessera = row.numeroTessera.slice(0, 40);
           }
           if (row.tesseraInBozza === true && (!existing.tesseraInBozza || existing.tesseraFatta)) {
@@ -1238,6 +1352,7 @@ export function LineupArchivio({
           updatedAt: serverTimestamp(),
         };
         if (
+          isIssuedAcsiCardNumber(row.numeroTessera) &&
           typeof row.numeroProgressivo === 'number' &&
           Number.isInteger(row.numeroProgressivo) &&
           row.numeroProgressivo >= 1 &&
@@ -1335,6 +1450,25 @@ export function LineupArchivio({
                 {isMigratingNumericDrafts
                   ? 'Aggiornamento bozze...'
                   : `Sposta codici numerici In bozza (${numericDraftPendingCount})`}
+              </button>
+            )}
+
+            {invalidLibroSociPendingCount > 0 && (
+              <button
+                type="button"
+                disabled={isCleaningInvalidLibroSoci}
+                onClick={() => void runRemoveInvalidProgressiviMigration(false)}
+                title="Rimuove dal Libro Soci i nominativi senza tessera ACSI emessa (formato lettera + numero)"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/50 text-amber-200 text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {isCleaningInvalidLibroSoci ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-amber-300" />
+                ) : (
+                  <RefreshCw className="w-4 h-4 text-amber-400" />
+                )}
+                {isCleaningInvalidLibroSoci
+                  ? 'Pulizia Libro Soci...'
+                  : `Escludi non emesse da Libro Soci (${invalidLibroSociPendingCount})`}
               </button>
             )}
 
@@ -2034,7 +2168,8 @@ export function LineupArchivio({
                           </span>
                         ) : (
                           isAdmin &&
-                          !cessato && (
+                          !cessato &&
+                          isEligibleForLibroSoci(s) && (
                             <span className="text-[11px] font-medium px-2 py-0.5 bg-zinc-800/80 border border-[#2d3240] text-zinc-300 rounded">
                               Da iscrivere
                             </span>
@@ -2595,7 +2730,8 @@ export function LineupArchivio({
                             </span>
                           ) : (
                             isAdmin &&
-                            !cessato && (
+                            !cessato &&
+                            isEligibleForLibroSoci(s) && (
                               <span className="text-[10px] font-medium px-1.5 py-0.5 bg-zinc-800/80 border border-[#2d3240] text-zinc-400 rounded shrink-0">
                                 Da iscrivere
                               </span>
@@ -3463,7 +3599,7 @@ export function LineupArchivio({
                   Cessazione Socio (Conservazione Storico)
                 </h2>
                 <p className="text-xs text-zinc-400 mt-0.5">
-                  {typeof cessazioneSocio.numeroProgressivo === 'number'
+                  {isInLibroSoci(cessazioneSocio)
                     ? `#${cessazioneSocio.numeroProgressivo} · `
                     : ''}
                   {cessazioneSocio.cognome} {cessazioneSocio.nome} ·{' '}
@@ -3633,7 +3769,7 @@ export function LineupArchivio({
                 className="mt-0.5 accent-amber-500 w-4 h-4 shrink-0 cursor-pointer"
               />
               <span>
-                Includi anche i soci ancora <strong className="text-zinc-100">&quot;Da iscrivere&quot;</strong> (assegna loro un numero progressivo in base alla data)
+                Includi anche i soci con tessera ACSI emessa (es. C3048449) non ancora numerati
               </span>
             </label>
 

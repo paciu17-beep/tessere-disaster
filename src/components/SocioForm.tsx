@@ -3,6 +3,7 @@ import type { User } from 'firebase/auth';
 import {
   addDoc,
   collection,
+  deleteField,
   doc,
   serverTimestamp,
   setDoc,
@@ -39,6 +40,7 @@ import {
 import { formatItalianDate, parseItalianDate } from '../utils/membershipExpiry';
 import {
   CF_LENGTH,
+  isIssuedAcsiCardNumber,
   MAX_DATE_STR_LENGTH,
   MAX_DELIBERA_LENGTH,
   MAX_EMAIL_LENGTH,
@@ -305,7 +307,10 @@ export function SocioForm({
         s.email,
         s.telefono,
         s.numeroTessera,
-        typeof s.numeroProgressivo === 'number' ? `#${s.numeroProgressivo}` : '',
+        typeof s.numeroProgressivo === 'number' &&
+        isIssuedAcsiCardNumber(s.numeroTessera)
+          ? `#${s.numeroProgressivo}`
+          : '',
       ]
         .filter(Boolean)
         .join(' ')
@@ -434,7 +439,8 @@ export function SocioForm({
         tesseraInBozza: Boolean(editingSocio.tesseraInBozza),
         tesseraAltraAssociazione: Boolean(editingSocio.tesseraAltraAssociazione),
         numeroProgressivo:
-          typeof editingSocio.numeroProgressivo === 'number'
+          typeof editingSocio.numeroProgressivo === 'number' &&
+          isIssuedAcsiCardNumber(editingSocio.numeroTessera)
             ? String(editingSocio.numeroProgressivo)
             : '',
         dataAmmissione: editingSocio.dataAmmissione || '',
@@ -682,6 +688,13 @@ export function SocioForm({
         const docRef = doc(db, 'soci', editingSocio.id);
         let parsedProg: number | undefined;
         if (isAdmin && form.numeroProgressivo.trim()) {
+          if (!isIssuedAcsiCardNumber(normalized.numeroTessera)) {
+            setSubmitError(
+              'Per inserire il socio nel Libro Soci (N. Progressivo) la tessera ACSI deve avere formato lettera + numero (es. C3048449 o V12592938).'
+            );
+            setIsSubmitting(false);
+            return;
+          }
           const n = Number(form.numeroProgressivo.trim());
           if (!Number.isInteger(n) || n < 1 || n > 1_000_000) {
             setSubmitError(
@@ -692,6 +705,11 @@ export function SocioForm({
           }
           parsedProg = n;
         }
+
+        const shouldClearProg =
+          isAdmin &&
+          typeof editingSocio.numeroProgressivo === 'number' &&
+          parsedProg === undefined;
 
         const updatePayload = {
           cognome: normalized.cognome,
@@ -712,6 +730,8 @@ export function SocioForm({
                 tesseraAltraAssociazione: form.tesseraAltraAssociazione,
                 ...(parsedProg !== undefined
                   ? { numeroProgressivo: parsedProg }
+                  : shouldClearProg
+                  ? { numeroProgressivo: deleteField() }
                   : {}),
                 dataAmmissione: normalized.dataAmmissione,
                 estremiDelibera: normalized.estremiDelibera,
@@ -732,7 +752,31 @@ export function SocioForm({
 
         const updatedSocio: Socio = {
           ...editingSocio,
-          ...updatePayload,
+          cognome: normalized.cognome,
+          nome: normalized.nome,
+          cf: normalized.cf,
+          email: normalized.email,
+          telefono: normalized.telefono,
+          consenso24: normalized.consenso24 as 'Presto il consenso' | 'Non presto',
+          consenso25: normalized.consenso25 as 'Presto il consenso' | 'Non presto',
+          autorizzazioneImmagine: normalized.autorizzazioneImmagine as
+            | 'Autorizzo'
+            | 'Non autorizzo',
+          data_registrazione: normalizedRegDate,
+          ...(isAdmin
+            ? {
+                tesseraFatta: form.tesseraFatta,
+                tesseraInBozza: form.tesseraInBozza,
+                tesseraAltraAssociazione: form.tesseraAltraAssociazione,
+                numeroProgressivo: parsedProg,
+                dataAmmissione: normalized.dataAmmissione,
+                estremiDelibera: normalized.estremiDelibera,
+                categoriaSocio: normalized.categoriaSocio || 'Ordinario',
+                numeroTessera: normalized.numeroTessera,
+                dataCessazione: normalized.dataCessazione,
+                causaCessazione: normalized.causaCessazione,
+              }
+            : {}),
           updatedAt: editingSocio.updatedAt,
         };
         resetToCleanForm(false);
@@ -1103,11 +1147,12 @@ export function SocioForm({
                         >
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100 truncate">
-                              {typeof s.numeroProgressivo === 'number' && (
-                                <span className="font-mono text-amber-400 tabular-nums shrink-0">
-                                  #{s.numeroProgressivo}
-                                </span>
-                              )}
+                              {typeof s.numeroProgressivo === 'number' &&
+                                isIssuedAcsiCardNumber(s.numeroTessera) && (
+                                  <span className="font-mono text-amber-400 tabular-nums shrink-0">
+                                    #{s.numeroProgressivo}
+                                  </span>
+                                )}
                               <span className="truncate">
                                 {s.cognome}{' '}
                                 <span className="font-normal text-zinc-300">

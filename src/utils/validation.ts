@@ -24,6 +24,12 @@ export function isNumericDraftCardNumber(value?: string): boolean {
   return /^\d+$/.test((value || '').trim());
 }
 
+export const ACSI_ISSUED_CARD_REGEX = /^[A-Za-z]+\d+$/;
+
+export function isIssuedAcsiCardNumber(value?: string): boolean {
+  return ACSI_ISSUED_CARD_REGEX.test((value || '').trim());
+}
+
 const CF_OMOCODIA_MAP: Record<string, string> = {
   L: '0',
   M: '1',

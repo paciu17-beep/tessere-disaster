@@ -689,8 +689,12 @@ export function buildAcsiExtractorScript(options: AcsiExtractorOptions): string 
       if (pageItems.length === 0) break;
       rows.push(...pageItems);
       console.log('[DIS_ASTER ACSI] Pagina ' + page + '/' + TOTAL_PAGES + ' -> ' + rows.length + ' tesserati');
-      const lastPage = json?.last_page || json?.data?.last_page || json?.meta?.last_page;
-      if (typeof lastPage === 'number' && page >= lastPage) break;
+      const rawLastPage = json?.last_page ?? json?.data?.last_page ?? json?.meta?.last_page ?? json?.pagination?.total_pages;
+      const lastPage = Number(rawLastPage);
+      if (Number.isFinite(lastPage) && lastPage >= 1 && page >= lastPage) break;
+      if (page === TOTAL_PAGES && Number.isFinite(lastPage) && lastPage > TOTAL_PAGES) {
+        console.warn('[DIS_ASTER ACSI] Attenzione: raggiunte ' + TOTAL_PAGES + ' pagine ma su ACSI ce ne sono ' + lastPage + '. Aumenta "Pagine max" nello strumento ACSI per non tagliare gli ultimi tesserati!');
+      }
       await new Promise((r) => setTimeout(r, 120));
     }
 
@@ -909,6 +913,7 @@ export function buildAcsiExtractorScript(options: AcsiExtractorOptions): string 
               ...item,
               ...(flatDetail && typeof flatDetail === 'object' ? flatDetail : {}),
               ...(detailObj && typeof detailObj === 'object' && !Array.isArray(detailObj) ? detailObj : {}),
+              ...(item?.id !== undefined && item?.id !== null && String(item.id).trim() !== '' ? { id: item.id } : {}),
               detail: rawDetail,
             };
             loaded = true;
@@ -927,6 +932,7 @@ export function buildAcsiExtractorScript(options: AcsiExtractorOptions): string 
                 ...item,
                 ...(flatDetail && typeof flatDetail === 'object' ? flatDetail : {}),
                 ...(detailObj && typeof detailObj === 'object' && !Array.isArray(detailObj) ? detailObj : {}),
+                ...(item?.id !== undefined && item?.id !== null && String(item.id).trim() !== '' ? { id: item.id } : {}),
                 detail: rawDetail,
               };
               const runnerIdx = idx;
@@ -975,6 +981,7 @@ export function buildAcsiExtractorScript(options: AcsiExtractorOptions): string 
                   ...item,
                   ...(flatDetail && typeof flatDetail === 'object' ? flatDetail : {}),
                   ...(detailObj && typeof detailObj === 'object' && !Array.isArray(detailObj) ? detailObj : {}),
+                  ...(item?.id !== undefined && item?.id !== null && String(item.id).trim() !== '' ? { id: item.id } : {}),
                   detail: rawDetail,
                 };
                 loaded = true;

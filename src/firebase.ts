@@ -2,6 +2,7 @@ import { initializeApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
+  signInAnonymously,
   signInWithPopup,
   signOut,
   type User,
@@ -158,14 +159,28 @@ export const ADMIN_EMAILS = [
   'disastercircolo@gmail.com',
 ] as const;
 
+export const SHARED_ACCESS_EMAIL = 'iscrittidisaster@gmail.com';
+
 export function isUserAdmin(user: User | null): boolean {
   if (!user || !user.email || !user.emailVerified) return false;
   return (ADMIN_EMAILS as readonly string[]).includes(user.email.toLowerCase());
 }
 
+export function isSharedAccessUser(user: User | null): boolean {
+  if (!user) return false;
+  if (user.isAnonymous) return true;
+  return user.email?.trim().toLowerCase() === SHARED_ACCESS_EMAIL;
+}
+
+export function canSubmitRegistration(user: User | null): boolean {
+  if (!user) return false;
+  if (user.isAnonymous) return true;
+  return Boolean(user.emailVerified);
+}
+
 let activeSignInPromise: Promise<UserCredential> | null = null;
 
-export async function signInWithGoogle(): Promise<UserCredential> {
+export async function signInWithGoogle(loginHint?: string): Promise<UserCredential> {
   if (activeSignInPromise) {
     return activeSignInPromise;
   }
@@ -175,11 +190,37 @@ export async function signInWithGoogle(): Promise<UserCredential> {
   const popupState = getGlobalPopupState();
   popupState.token = token;
 
-  const promise = signInWithPopup(auth, googleProvider).finally(() => {
+  const provider = loginHint
+    ? (() => {
+        const p = new GoogleAuthProvider();
+        p.setCustomParameters({
+          prompt: 'select_account',
+          login_hint: loginHint,
+        });
+        return p;
+      })()
+    : googleProvider;
+
+  const promise = signInWithPopup(auth, provider).finally(() => {
     token.settled = true;
     if (popupState.token === token) {
       popupState.token = null;
     }
+    if (activeSignInPromise === promise) {
+      activeSignInPromise = null;
+    }
+  });
+
+  activeSignInPromise = promise;
+  return promise;
+}
+
+export async function signInWithAlternativeAccess(): Promise<UserCredential> {
+  if (activeSignInPromise) {
+    return activeSignInPromise;
+  }
+
+  const promise = signInAnonymously(auth).finally(() => {
     if (activeSignInPromise === promise) {
       activeSignInPromise = null;
     }

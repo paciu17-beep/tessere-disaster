@@ -19,6 +19,7 @@ export const CF_REGEX =
   /^[A-Z]{6}[0-9LMNPQRSTUV]{2}[ABCDEHLMPRST][0-9LMNPQRSTUV]{2}[A-Z][0-9LMNPQRSTUV]{3}[A-Z]$/;
 export const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const PHONE_REGEX = /^[+0-9\s()-]{6,25}$/;
+export const SHARED_ACCESS_EMAIL = 'iscrittidisaster@gmail.com';
 
 export function isNumericDraftCardNumber(value?: string): boolean {
   return /^\d+$/.test((value || '').trim());
@@ -133,7 +134,7 @@ export function normalizeSocioForm(form: SocioFormState): SocioFormState {
 
 export function validateSocioForm(
   form: SocioFormState,
-  options?: { allowEmptyPhone?: boolean }
+  options?: { allowEmptyPhone?: boolean; forbidSharedAccessEmail?: boolean }
 ): ValidationErrors {
   const n = normalizeSocioForm(form);
   const errors: ValidationErrors = {};
@@ -157,6 +158,12 @@ export function validateSocioForm(
 
   if (n.email && !EMAIL_REGEX.test(n.email)) {
     errors.email = 'Formato e-mail non valido.';
+  } else if (
+    options?.forbidSharedAccessEmail &&
+    n.email === SHARED_ACCESS_EMAIL
+  ) {
+    errors.email =
+      "L'e-mail iscrittidisaster@gmail.com serve solo per accedere: inserisci la tua e-mail personale o lascia vuoto.";
   }
 
   if (!n.telefono) {

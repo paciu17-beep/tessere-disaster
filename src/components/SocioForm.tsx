@@ -18,13 +18,21 @@ import {
   FileText,
   Loader2,
   LogIn,
+  Mail,
   Pencil,
   RefreshCw,
   RotateCcw,
   Search,
   X,
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  canSubmitRegistration,
+  db,
+  handleFirestoreError,
+  isSharedAccessUser,
+  OperationType,
+  SHARED_ACCESS_EMAIL,
+} from '../firebase';
 import type { AssociationSettings, Socio, SocioFormState } from '../types';
 import type { AcsiSyncMemberData } from '../utils/acsiBridge';
 import { AcsiToolsModal } from './AcsiToolsModal';
@@ -67,6 +75,7 @@ interface SocioFormProps {
   onSaved: (message: string, savedSocio?: Socio) => void;
   onNotify: (message: string) => void;
   onSignIn: () => Promise<void>;
+  onOpenAlternativeAccess: () => void;
 }
 
 const ACSI_PRIVACY_INFORMATIVA_URL =
@@ -97,7 +106,7 @@ const EMPTY_FORM: SocioFormState = {
 };
 
 function getLinkedGoogleEmail(user: User | null, isAdmin: boolean): string {
-  if (isAdmin || !user?.email) return '';
+  if (isAdmin || !user?.email || isSharedAccessUser(user)) return '';
   return user.email.trim().toLowerCase().slice(0, MAX_EMAIL_LENGTH);
 }
 
@@ -179,6 +188,7 @@ export function SocioForm({
   onSaved,
   onNotify,
   onSignIn,
+  onOpenAlternativeAccess,
 }: SocioFormProps) {
   const fieldScopeId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const [fieldEpoch, setFieldEpoch] = useState(0);
@@ -219,6 +229,7 @@ export function SocioForm({
     },
   });
 
+  const sharedAccess = isSharedAccessUser(user);
   const linkedGoogleEmail = getLinkedGoogleEmail(user, isAdmin);
   const [form, setForm] = useState<SocioFormState>(() => ({
     ...EMPTY_FORM,
@@ -645,18 +656,19 @@ export function SocioForm({
 
     if (!user) {
       setSubmitError(
-        'Devi effettuare l’accesso con Google prima di inviare la scheda di tesseramento.'
+        `Devi effettuare l’accesso (con Google o con l’e-mail alternativa ${SHARED_ACCESS_EMAIL}) prima di inviare la scheda di tesseramento.`
       );
       return;
     }
 
-    if (!user.emailVerified) {
+    if (!canSubmitRegistration(user)) {
       setSubmitError('Il tuo indirizzo email Google non risulta verificato.');
       return;
     }
 
     const validationErrors = validateSocioForm(form, {
       allowEmptyPhone: isAdmin && Boolean(editingSocio),
+      forbidSharedAccessEmail: !isAdmin,
     });
     if (Object.keys(validationErrors).length > 0) {
       setErrors(validationErrors);
@@ -1255,23 +1267,49 @@ export function SocioForm({
           </div>
         )}
 
-        {!user && (
-          <div className="pb-5 border-b border-[#272b36] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <p className="text-sm text-zinc-300">
-              Accedi con Google per inviare la richiesta di tesseramento e scaricare il
-              modulo PDF.
-            </p>
-            <button
-              type="button"
-              disabled={signingIn}
-              onClick={() => void onSignIn()}
-              className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-zinc-950 font-semibold text-sm rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap shrink-0"
-            >
-              <LogIn className="w-4 h-4" />
-              {signingIn ? 'Accesso in corso...' : 'Accedi con Google'}
-            </button>
+        {!user ? (
+          <div className="pb-5 border-b border-[#272b36] space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <p className="text-sm text-zinc-300">
+                Accedi con Google per inviare la richiesta di tesseramento e scaricare il
+                modulo PDF.
+              </p>
+              <button
+                type="button"
+                disabled={signingIn}
+                onClick={() => void onSignIn()}
+                className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-zinc-950 font-semibold text-sm rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+              >
+                <LogIn className="w-4 h-4" />
+                {signingIn ? 'Accesso in corso...' : 'Accedi con Google'}
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#272b36]/70 text-xs text-zinc-400">
+              <span>
+                Non hai un&apos;email Google? Puoi accedere usando l&apos;e-mail alternativa{' '}
+                <span className="text-zinc-200 font-medium">{SHARED_ACCESS_EMAIL}</span> solo
+                per accedere.
+              </span>
+              <button
+                type="button"
+                disabled={signingIn}
+                onClick={onOpenAlternativeAccess}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#0e1015] hover:bg-zinc-800 border border-[#2d3240] text-amber-300 font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Mail className="w-3.5 h-3.5" />
+                Accedi con {SHARED_ACCESS_EMAIL}
+              </button>
+            </div>
           </div>
-        )}
+        ) : !isAdmin && sharedAccess ? (
+          <div className="pb-4 border-b border-[#272b36] flex items-center gap-2.5 text-xs text-zinc-300">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>
+              Accesso alternativo attivo ({SHARED_ACCESS_EMAIL}) solo per inviare il modulo:
+              inserisci qui sotto i tuoi dati personali.
+            </span>
+          </div>
+        ) : null}
 
         <div role="form" aria-label="Modulo di tesseramento" className="space-y-5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1552,9 +1590,14 @@ export function SocioForm({
                   </div>
                 )
               )}
+              {!errors.email && !isAdmin && sharedAccess && (
+                <p className="mt-1.5 text-xs text-zinc-400">
+                  L&apos;e-mail {SHARED_ACCESS_EMAIL} vale solo per l&apos;accesso e non viene inserita nel modulo: scrivi la tua eventuale e-mail personale o lascia vuoto.
+                </p>
+              )}
               {!errors.email && !isAdmin && !user && (
                 <p className="mt-1.5 text-xs text-zinc-500">
-                  Accedendo con Google, questo campo viene collegato automaticamente alla tua email.
+                  Accedendo con Google personale viene collegata la tua email; con {SHARED_ACCESS_EMAIL} questo campo resta vuoto per inserire la tua email.
                 </p>
               )}
             </div>

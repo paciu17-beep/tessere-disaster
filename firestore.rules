@@ -24,8 +24,29 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isAnonymousAccess() {
+      return isSignedIn() &&
+        'firebase' in request.auth.token &&
+        request.auth.token.firebase is map &&
+        'sign_in_provider' in request.auth.token.firebase &&
+        request.auth.token.firebase.sign_in_provider == 'anonymous';
+    }
+
+    function isSharedAccessEmail() {
+      return isSignedIn() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() <= 320 &&
+        request.auth.token.email.lower() == 'iscrittidisaster@gmail.com';
+    }
+
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn() &&
+        !isAnonymousAccess() &&
+        request.auth.token.email_verified == true;
+    }
+
+    function canSubmitSocio() {
+      return isVerifiedUser() || isAnonymousAccess();
     }
 
     function isAdmin() {
@@ -211,30 +232,33 @@ service cloud.firestore {
     }
 
     function isSocioOwner() {
-      return isVerifiedUser() && (
-        existing().submittedByUid == request.auth.uid ||
-        (request.auth.token.email is string &&
-         request.auth.token.email.size() > 0 &&
-         request.auth.token.email.size() <= 320 &&
-         existing().email == request.auth.token.email.lower())
-      );
+      return isVerifiedUser() &&
+        !isSharedAccessEmail() && (
+          existing().submittedByUid == request.auth.uid ||
+          (request.auth.token.email is string &&
+           request.auth.token.email.size() > 0 &&
+           request.auth.token.email.size() <= 320 &&
+           existing().email == request.auth.token.email.lower())
+        );
     }
 
     match /soci/{socioId} {
-      // PII Isolation: Only admins, the submitting user, or the member whose verified Google email matches the record email can read
+      // PII Isolation: Only admins or verified personal member owners (never anonymous or shared-access accounts) can read
       allow get: if isValidId(socioId) && (isAdmin() || isSocioOwner());
 
       // Query Enforcer: No blanket list reads; no get()/exists() inside list
       allow list: if isAdmin() || isSocioOwner();
 
-      // Create: Verified user creating their own submission (or admin importing/creating)
-      allow create: if isVerifiedUser() &&
+      // Create: Verified Google user or alternative-access member submitting their own registration
+      // Shared access email (iscrittidisaster@gmail.com) is strictly rejected from being persisted as a member email by non-admins
+      allow create: if canSubmitSocio() &&
         isValidId(socioId) &&
         hasExactSocioKeys(incoming()) &&
         isValidSocio(incoming()) &&
         incoming().submittedByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (isAdmin() || incoming().email.lower() != 'iscrittidisaster@gmail.com');
 
       // Update: Strictly admins, preserving immutable ownership, legal consents & creation timestamp
       allow update: if isAdmin() &&

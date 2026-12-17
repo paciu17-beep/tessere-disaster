@@ -21,6 +21,7 @@ import {
   LogOut,
   X,
 } from 'lucide-react';
+import { AuthAccessModal } from './components/AuthAccessModal';
 import { CfBarcode } from './components/CfBarcode';
 import { LibroSociView } from './components/LibroSociView';
 import { LineupArchivio } from './components/LineupArchivio';
@@ -31,8 +32,11 @@ import {
   auth,
   db,
   handleFirestoreError,
+  isSharedAccessUser,
   isUserAdmin,
   OperationType,
+  SHARED_ACCESS_EMAIL,
+  signInWithAlternativeAccess,
   signInWithGoogle,
   signOutUser,
 } from './firebase';
@@ -153,6 +157,9 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalAlternative, setAuthModalAlternative] = useState(false);
+  const [altAuthDisabledByConsole, setAltAuthDisabledByConsole] = useState(false);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('form');
   const [editingSocio, setEditingSocio] = useState<Socio | null>(null);
@@ -176,9 +183,10 @@ export default function App() {
   const [downloadingPdf, setDownloadingPdf] = useState(false);
 
   const admin = isUserAdmin(user);
+  const sharedAccess = isSharedAccessUser(user);
 
   const expiringMemberCards = useMemo(() => {
-    if (!user || admin) return [];
+    if (!user || admin || sharedAccess) return [];
     return soci
       .map((socio) => ({
         socio,
@@ -204,7 +212,13 @@ export default function App() {
       setExpiryBannerDismissed(false);
       if (firebaseUser) {
         setAuthError(null);
-        if (firebaseUser.emailVerified) {
+        setAuthModalOpen(false);
+        setAltAuthDisabledByConsole(false);
+        const isShared = isSharedAccessUser(firebaseUser);
+        if (isShared) {
+          setActiveTab('form');
+        }
+        if (firebaseUser.emailVerified && !isShared) {
           if (isUserAdmin(firebaseUser)) {
             setLoadedLimit(readSavedLoadedLimit(firebaseUser.uid));
           } else {
@@ -215,12 +229,18 @@ export default function App() {
             setSoci(cached);
             setLoadingSoci(false);
           }
+        } else {
+          setSoci([]);
+          setAdminQuickSoci(null);
+          setTotalSociCount(null);
+          setLoadingSoci(false);
         }
       } else {
         setSoci([]);
         setAdminQuickSoci(null);
         setTotalSociCount(null);
         setLoadedLimit(INITIAL_ADMIN_LIMIT);
+        setActiveTab('form');
       }
       setAuthReady(true);
     });
@@ -274,10 +294,13 @@ export default function App() {
 
   useEffect(() => {
     const shouldLoadForUser =
-      authReady && Boolean(user) && Boolean(user?.emailVerified);
+      authReady &&
+      Boolean(user) &&
+      Boolean(user?.emailVerified) &&
+      !sharedAccess;
 
     if (!shouldLoadForUser || !user) {
-      if (!user || !user.emailVerified) {
+      if (!user || !user.emailVerified || sharedAccess) {
         setSoci([]);
         setTotalSociCount(null);
       }
@@ -396,7 +419,7 @@ export default function App() {
     return () => {
       unsubs.forEach((fn) => fn());
     };
-  }, [authReady, user, admin, loadedLimit]);
+  }, [authReady, user, admin, sharedAccess, loadedLimit]);
 
   const fetchAllSociForExport = useCallback(async (): Promise<Socio[]> => {
     if (
@@ -457,12 +480,21 @@ export default function App() {
     [admin, user]
   );
 
-  const handleSignIn = async () => {
+  const openAccessModal = (alternativeFirst = false) => {
+    setAuthError(null);
+    setAltAuthDisabledByConsole(false);
+    setAuthModalAlternative(alternativeFirst);
+    setAuthModalOpen(true);
+  };
+
+  const handleSignIn = async (loginHint?: string) => {
     if (signingIn) return;
     setAuthError(null);
+    setAltAuthDisabledByConsole(false);
     setSigningIn(true);
     try {
-      await signInWithGoogle();
+      await signInWithGoogle(loginHint);
+      setAuthModalOpen(false);
     } catch (err) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
@@ -495,6 +527,43 @@ export default function App() {
           err instanceof Error
             ? err.message
             : 'Accesso con Google non riuscito.';
+        setAuthError(msg);
+      }
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleAlternativeSignIn = async () => {
+    if (signingIn) return;
+    setAuthError(null);
+    setAltAuthDisabledByConsole(false);
+    setSigningIn(true);
+    try {
+      await signInWithAlternativeAccess();
+      setAuthModalOpen(false);
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (
+        code === 'auth/operation-not-allowed' ||
+        code === 'auth/admin-restricted-operation'
+      ) {
+        setAltAuthDisabledByConsole(true);
+        setAuthError(
+          `L’accesso alternativo diretto senza Google richiede l’attivazione del provider "Anonimo" in Firebase Authentication. Puoi comunque accedere tramite Google con ${SHARED_ACCESS_EMAIL}.`
+        );
+      } else if (code === 'auth/network-request-failed') {
+        setAuthError(
+          'Errore di rete durante l’accesso alternativo. Controlla la connessione e riprova.'
+        );
+      } else {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Accesso alternativo non riuscito.';
         setAuthError(msg);
       }
     } finally {
@@ -598,11 +667,11 @@ export default function App() {
             />
           </a>
 
-          {/* Zone 2: Navigation links (second row on mobile when logged in, single row on sm+) */}
+          {/* Zone 2: Navigation links (second row on mobile when logged in with tabs, single row on sm+) */}
           <nav
             aria-label="Navigazione principale"
             className={`${
-              user
+              user && !sharedAccess
                 ? 'flex basis-full order-3 pt-2.5 border-t border-[#222631]'
                 : 'hidden'
             } sm:flex sm:basis-auto sm:order-none sm:pt-0 sm:border-t-0 items-center gap-1.5 sm:gap-2.5 text-xs sm:text-sm font-medium min-w-0`}
@@ -619,7 +688,7 @@ export default function App() {
             >
               Modulo
             </button>
-            {user && (
+            {user && !sharedAccess && (
               <button
                 type="button"
                 aria-current={activeTab === 'archivio' ? 'page' : undefined}
@@ -660,7 +729,11 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => void handleSignOut()}
-                title={user.email || 'Account Google'}
+                title={
+                  sharedAccess
+                    ? `Accesso alternativo (${SHARED_ACCESS_EMAIL})`
+                    : user.email || 'Account Google'
+                }
                 className="inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 bg-[#171a21] hover:bg-zinc-800 border border-[#272b36] text-zinc-200 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <LogOut className="w-3.5 h-3.5 text-zinc-400" />
@@ -670,7 +743,7 @@ export default function App() {
               <button
                 type="button"
                 disabled={signingIn}
-                onClick={() => void handleSignIn()}
+                onClick={() => openAccessModal(false)}
                 className="inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-[40px] px-3 sm:px-4 py-1.5 sm:py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-zinc-950 text-xs font-semibold rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap shrink-0"
               >
                 <LogIn className="w-3.5 h-3.5" />
@@ -682,7 +755,7 @@ export default function App() {
       </header>
 
       <main className="flex-1 max-w-[1220px] w-full mx-auto px-4 sm:px-6 py-4 sm:py-8 space-y-4 sm:space-y-6">
-        {authError && (
+        {authError && !authModalOpen && (
           <div
             role="alert"
             className="bg-red-500/10 border border-red-500/30 text-red-300 text-sm rounded-lg px-4 py-3 flex items-center justify-between gap-4"
@@ -928,7 +1001,7 @@ export default function App() {
           </div>
         )}
 
-        {activeTab === 'form' ? (
+        {activeTab === 'form' || sharedAccess ? (
           <SocioForm
             user={user}
             isAdmin={admin}
@@ -946,7 +1019,8 @@ export default function App() {
             onCancelEdit={() => goToCleanForm()}
             onSaved={handleSaved}
             onNotify={(message) => setToast({ message })}
-            onSignIn={handleSignIn}
+            onSignIn={() => handleSignIn()}
+            onOpenAlternativeAccess={() => openAccessModal(true)}
           />
         ) : user && admin && activeTab === 'libroSoci' ? (
           <LibroSociView
@@ -1018,7 +1092,11 @@ export default function App() {
           <div>APS DIS_ASTER · Via IV Novembre, Crema (CR) · CF 91046610191</div>
           {user && (
             <div className="flex flex-wrap items-center justify-center gap-3 text-zinc-400">
-              <span className="truncate max-w-[240px]">{user.email}</span>
+              <span className="truncate max-w-[260px]">
+                {sharedAccess
+                  ? `Accesso alternativo (${SHARED_ACCESS_EMAIL})`
+                  : user.email}
+              </span>
               <span aria-hidden="true">·</span>
               <button
                 type="button"
@@ -1031,6 +1109,20 @@ export default function App() {
           )}
         </div>
       </footer>
+      <AuthAccessModal
+        open={authModalOpen}
+        initialShowAlternative={authModalAlternative}
+        signingIn={signingIn}
+        error={authError}
+        alternativeDisabledByConsole={altAuthDisabledByConsole}
+        onClose={() => setAuthModalOpen(false)}
+        onSignInGoogle={handleSignIn}
+        onSignInAlternative={handleAlternativeSignIn}
+        onClearError={() => {
+          setAuthError(null);
+          setAltAuthDisabledByConsole(false);
+        }}
+      />
       <OfflineIndicator />
     </div>
   );

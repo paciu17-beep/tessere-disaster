@@ -24,6 +24,8 @@ import {
 import { CfBarcode } from './components/CfBarcode';
 import { LibroSociView } from './components/LibroSociView';
 import { LineupArchivio } from './components/LineupArchivio';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { SocioForm } from './components/SocioForm';
 import {
   auth,
@@ -643,8 +645,9 @@ export default function App() {
             )}
           </nav>
 
-          {/* Zone 3: 1 primary auth action */}
+          {/* Zone 3: Install & Auth actions */}
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton />
             {!authReady ? (
               <span className="text-xs text-zinc-500 whitespace-nowrap">
                 Verifica...
@@ -1024,6 +1027,7 @@ export default function App() {
           )}
         </div>
       </footer>
+      <OfflineIndicator />
     </div>
   );
 }

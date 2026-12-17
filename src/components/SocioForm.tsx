@@ -26,6 +26,7 @@ import { db, handleFirestoreError, OperationType } from '../firebase';
 import type { AssociationSettings, Socio, SocioFormState } from '../types';
 import type { AcsiSyncMemberData } from '../utils/acsiBridge';
 import { AcsiToolsModal } from './AcsiToolsModal';
+import { CfBarcode } from './CfBarcode';
 import {
   computeCodiceFiscale,
   decodeCodiceFiscale,
@@ -1163,6 +1164,29 @@ export function SocioForm({
             )}
           </div>
         </div>
+
+        {editingSocio && (form.cf || editingSocio.cf) && (
+          <div className="flex flex-wrap items-start justify-center sm:justify-start gap-4">
+            <CfBarcode
+              cf={form.cf || editingSocio.cf}
+              memberName={`${form.cognome || editingSocio.cognome} ${
+                form.nome || editingSocio.nome
+              }`.trim()}
+              mode="barcode"
+            />
+            {editingSocio.tesseraQrImage && (
+              <CfBarcode
+                cf={form.cf || editingSocio.cf}
+                memberName={`${form.cognome || editingSocio.cognome} ${
+                  form.nome || editingSocio.nome
+                }`.trim()}
+                mode="qr"
+                customQrDataUrl={editingSocio.tesseraQrImage}
+                customQrText={editingSocio.tesseraQrText}
+              />
+            )}
+          </div>
+        )}
 
         {!user && (
           <div className="pb-5 border-b border-[#272b36] flex flex-col sm:flex-row sm:items-center justify-between gap-4">

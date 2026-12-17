@@ -836,13 +836,26 @@ export default function App() {
             <div className="pt-4 border-t border-[#272b36] flex flex-col md:flex-row md:items-center justify-between gap-5">
               <div className="space-y-2">
                 <p className="text-xs font-medium text-zinc-400">
-                  Codice a barre associato al Codice Fiscale (da mostrare in Reception)
+                  {submittedReceipt.tesseraQrImage
+                    ? 'Codice a barre e QR Code associati alla tessera (da mostrare in Reception)'
+                    : 'Codice a barre associato al Codice Fiscale (da mostrare in Reception)'}
                 </p>
-                <CfBarcode
-                  cf={submittedReceipt.cf}
-                  memberName={`${submittedReceipt.cognome} ${submittedReceipt.nome}`}
-                  mode="barcode"
-                />
+                <div className="flex flex-wrap items-start gap-4">
+                  <CfBarcode
+                    cf={submittedReceipt.cf}
+                    memberName={`${submittedReceipt.cognome} ${submittedReceipt.nome}`}
+                    mode="barcode"
+                  />
+                  {submittedReceipt.tesseraQrImage && (
+                    <CfBarcode
+                      cf={submittedReceipt.cf}
+                      memberName={`${submittedReceipt.cognome} ${submittedReceipt.nome}`}
+                      mode="qr"
+                      customQrDataUrl={submittedReceipt.tesseraQrImage}
+                      customQrText={submittedReceipt.tesseraQrText}
+                    />
+                  )}
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-3 shrink-0">

@@ -112,7 +112,7 @@ export function AcsiToolsModal({
 
   // F12 Extractor settings
   const [clubId, setClubId] = useState('129056');
-  const [apiBaseUrl, setApiBaseUrl] = useState('https://acsionline.org/api');
+  const [apiBaseUrl, setApiBaseUrl] = useState('https://www.acsionline.org/api');
   const [enrolledState, setEnrolledState] = useState('In Bozza');
   const [totalPages, setTotalPages] = useState('82');
   const [includeDetails, setIncludeDetails] = useState(true);

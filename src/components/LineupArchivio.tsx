@@ -2007,6 +2007,28 @@ export function LineupArchivio({
                     </div>
                   )}
 
+                  {s.tesseraQrImage && (
+                    <button
+                      type="button"
+                      onClick={() => setCodeModal({ socio: s, mode: 'qr' })}
+                      className="w-full flex items-center gap-3 bg-[#0e1015] hover:bg-[#13161c] border border-emerald-500/30 rounded-lg px-3 py-2 text-left transition-colors cursor-pointer"
+                    >
+                      <img
+                        src={s.tesseraQrImage}
+                        alt={`QR Code tessera ${s.cognome} ${s.nome}`}
+                        className="w-11 h-11 rounded bg-white p-0.5 object-contain shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-emerald-300">
+                          QR Code tessera assegnato
+                        </div>
+                        <div className="text-[11px] text-zinc-400 truncate">
+                          {s.tesseraQrText || 'Tocca per ingrandire il QR Code'}
+                        </div>
+                      </div>
+                    </button>
+                  )}
+
                   <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2">
                     <button
                       type="button"
@@ -2327,6 +2349,22 @@ export function LineupArchivio({
                         </td>
                       )}
                       <td className="py-3 px-2.5 align-middle min-w-0">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          {s.tesseraQrImage && (
+                            <button
+                              type="button"
+                              onClick={() => setCodeModal({ socio: s, mode: 'qr' })}
+                              title="Ingrandisci QR Code"
+                              className="shrink-0 mt-0.5 rounded bg-white p-0.5 border border-emerald-500/50 hover:border-amber-400 transition-colors cursor-pointer"
+                            >
+                              <img
+                                src={s.tesseraQrImage}
+                                alt={`QR Code ${s.cognome} ${s.nome}`}
+                                className="w-9 h-9 object-contain block"
+                              />
+                            </button>
+                          )}
+                          <div className="min-w-0 flex-1">
                         <div className="font-medium text-zinc-100 truncate flex items-center gap-1.5">
                           {isAdmin && isInLibroSoci(s) ? (
                             <span className="font-mono text-xs text-amber-400 tabular-nums shrink-0">
@@ -2419,6 +2457,8 @@ export function LineupArchivio({
                             <span>{expiry.shortLabel}</span>
                           </div>
                         )}
+                          </div>
+                        </div>
                       </td>
                       <td className="py-3 px-2.5 align-middle min-w-0">
                         <div className="font-mono text-xs text-zinc-200 tabular-nums truncate">

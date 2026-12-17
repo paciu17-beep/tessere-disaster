@@ -178,9 +178,22 @@ export async function generaSocioPDF(
   }
 
   const barcodeDataUrl = generateBarcodeDataUrl(s.cf || '');
+  const qrDataUrl = s.tesseraQrImage || null;
   if (barcodeDataUrl) {
     try {
-      doc.addImage(barcodeDataUrl, 'PNG', 132, y - 2, 58, 17);
+      if (qrDataUrl) {
+        doc.addImage(barcodeDataUrl, 'PNG', 102, y - 2, 50, 15);
+      } else {
+        doc.addImage(barcodeDataUrl, 'PNG', 132, y - 2, 58, 17);
+      }
+    } catch {
+      // Ignore unexpected image encoding failure
+    }
+  }
+  if (qrDataUrl) {
+    try {
+      const qrFormat = qrDataUrl.startsWith('data:image/jpeg') ? 'JPEG' : 'PNG';
+      doc.addImage(qrDataUrl, qrFormat, 166, y - 3, 24, 24);
     } catch {
       // Ignore unexpected image encoding failure
     }
@@ -300,7 +313,7 @@ export async function generaRicevutaPDF(
   if (qrDataUrl) {
     try {
       const qrFormat = qrDataUrl.startsWith('data:image/jpeg') ? 'JPEG' : 'PNG';
-      doc.addImage(qrDataUrl, qrFormat, 78, y - 2, 22, 22);
+      doc.addImage(qrDataUrl, qrFormat, 84, y - 2, 22, 22);
     } catch {
       // Ignore unexpected image encoding failure
     }

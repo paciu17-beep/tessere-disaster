@@ -167,7 +167,7 @@ export function parseAcsiJsonToRows(rawInput: string | unknown): ImportedRowPrev
 export function buildAcsiExtractorScript(options: AcsiExtractorOptions): string {
   const clubId = (options.clubId || '129056').replace(/[^0-9]/g, '') || '129056';
   const totalPages = Math.max(1, Math.min(500, Math.floor(options.totalPages || 1)));
-  const apiBase = (options.apiBaseUrl || 'https://acsionline.org/api').replace(/\/+$/, '');
+  const apiBase = (options.apiBaseUrl || 'https://www.acsionline.org/api').replace(/\/+$/, '');
   const state = options.enrolledState || 'In Bozza';
   const includeDetails = Boolean(options.includeDetails);
 
@@ -178,11 +178,33 @@ export function buildAcsiExtractorScript(options: AcsiExtractorOptions): string 
   const ENROLLED_STATE = ${JSON.stringify(state)};
   const INCLUDE_DETAILS = ${JSON.stringify(includeDetails)};
 
+  if (!/(^|\\.)acsionline\\.org$/i.test(window.location.hostname)) {
+    console.warn('[DIS_ASTER ACSI] Apri prima la scheda https://www.acsionline.org (Tesseramenti in Bozza) ed esegui lo script lì.');
+    return;
+  }
+
+  const normalizeSameAcsiOrigin = (urlStr) => {
+    try {
+      const u = new URL(urlStr, window.location.origin);
+      if (
+        /^(www\\.)?acsionline\\.org$/i.test(u.hostname) &&
+        /^(www\\.)?acsionline\\.org$/i.test(window.location.hostname) &&
+        u.origin !== window.location.origin
+      ) {
+        return (window.location.origin + u.pathname + u.search).replace(/\\/+$/, '');
+      }
+      return u.toString().replace(/\\/+$/, '');
+    } catch {
+      return urlStr;
+    }
+  };
+
   const detectIndexUrl = () => {
     try {
       const entries = performance.getEntriesByType('resource') || [];
       const hit = [...entries].reverse().find((e) =>
-        typeof e.name === 'string' && e.name.includes('enrolled-user-draft/index')
+        typeof e.name === 'string' &&
+        (e.name.includes('enrolled-user-draft/index') || e.name.includes('enrolled-user-draft/'))
       );
       if (hit) return hit.name;
     } catch {}
@@ -227,28 +249,31 @@ export function buildAcsiExtractorScript(options: AcsiExtractorOptions): string 
   }
 
   const detectedUrl = detectIndexUrl();
-  let apiPrefix = FALLBACK_API_BASE;
+  let apiPrefix = normalizeSameAcsiOrigin(FALLBACK_API_BASE);
   let baseQuery = new URLSearchParams({ idsportingclub: CLUB_ID });
   if (detectedUrl) {
     try {
-      const u = new URL(detectedUrl);
-      apiPrefix = u.origin + u.pathname.replace(/\\/enrolled-user-draft\\/index.*$/, '');
-      baseQuery = new URLSearchParams(u.search);
+      const u = new URL(normalizeSameAcsiOrigin(detectedUrl));
+      apiPrefix = (u.origin + u.pathname.replace(/\\/enrolled-user-draft\\/.*$/, '')).replace(/\\/+$/, '');
+      if (detectedUrl.includes('enrolled-user-draft/index')) {
+        baseQuery = new URLSearchParams(u.search);
+      }
     } catch {}
   }
 
   const fetchJson = async (url) => {
-    const res = await fetch(url, {
+    const targetUrl = normalizeSameAcsiOrigin(url);
+    const res = await fetch(targetUrl, {
       method: 'GET',
       mode: 'cors',
-      credentials: 'omit',
+      credentials: 'same-origin',
       headers: {
         Authorization: authHeader,
         Accept: 'application/json',
       },
     });
     if (!res.ok) {
-      throw new Error('HTTP ' + res.status + ' su ' + url);
+      throw new Error('HTTP ' + res.status + ' su ' + targetUrl);
     }
     return res.json();
   };
@@ -256,61 +281,66 @@ export function buildAcsiExtractorScript(options: AcsiExtractorOptions): string 
   const rows = [];
   console.log('[DIS_ASTER ACSI] Avvio estrazione pagine: 1..' + TOTAL_PAGES + ' da ' + apiPrefix);
 
-  for (let page = 1; page <= TOTAL_PAGES; page++) {
-    const q = new URLSearchParams(baseQuery);
-    q.set('page', String(page));
-    if (!q.get('idsportingclub')) q.set('idsportingclub', CLUB_ID);
-    const listUrl = apiPrefix + '/enrolled-user-draft/index?' + q.toString();
-    const json = await fetchJson(listUrl);
-    const pageItems = Array.isArray(json?.data)
-      ? json.data
-      : Array.isArray(json?.data?.data)
-      ? json.data.data
-      : Array.isArray(json)
-      ? json
-      : [];
+  try {
+    for (let page = 1; page <= TOTAL_PAGES; page++) {
+      const q = new URLSearchParams(baseQuery);
+      q.set('page', String(page));
+      if (!q.get('idsportingclub')) q.set('idsportingclub', CLUB_ID);
+      const listUrl = apiPrefix + '/enrolled-user-draft/index?' + q.toString();
+      const json = await fetchJson(listUrl);
+      const pageItems = Array.isArray(json?.data)
+        ? json.data
+        : Array.isArray(json?.data?.data)
+        ? json.data.data
+        : Array.isArray(json)
+        ? json
+        : [];
 
-    if (pageItems.length === 0) break;
-    rows.push(...pageItems);
-    console.log('[DIS_ASTER ACSI] Pagina ' + page + '/' + TOTAL_PAGES + ' -> ' + rows.length + ' tesserati');
-    const lastPage = json?.last_page || json?.data?.last_page;
-    if (typeof lastPage === 'number' && page >= lastPage) break;
-    await new Promise((r) => setTimeout(r, 120));
-  }
-
-  if (INCLUDE_DETAILS && rows.length > 0) {
-    console.log('[DIS_ASTER ACSI] Scaricamento dettagli (email/telefono) per ' + rows.length + ' schede...');
-    for (let i = 0; i < rows.length; i++) {
-      const item = rows[i];
-      const id = item?.id;
-      if (!id) continue;
-      try {
-        const dq = new URLSearchParams({
-          id: String(id),
-          idsportingclub: CLUB_ID,
-          enrolledstate: ENROLLED_STATE,
-        });
-        const detail = await fetchJson(apiPrefix + '/enrolled-user-draft/view?' + dq.toString());
-        const detailObj = detail?.data && typeof detail.data === 'object' ? detail.data : detail;
-        rows[i] = { ...item, ...(detailObj && !Array.isArray(detailObj) ? detailObj : {}), detail: detailObj };
-      } catch (err) {
-        console.warn('[DIS_ASTER ACSI] Dettaglio saltato per ID ' + id, err);
-      }
-      if ((i + 1) % 25 === 0) {
-        console.log('[DIS_ASTER ACSI] Dettagli: ' + (i + 1) + '/' + rows.length);
-      }
-      await new Promise((r) => setTimeout(r, 140));
+      if (pageItems.length === 0) break;
+      rows.push(...pageItems);
+      console.log('[DIS_ASTER ACSI] Pagina ' + page + '/' + TOTAL_PAGES + ' -> ' + rows.length + ' tesserati');
+      const lastPage = json?.last_page || json?.data?.last_page;
+      if (typeof lastPage === 'number' && page >= lastPage) break;
+      await new Promise((r) => setTimeout(r, 120));
     }
-  }
 
-  const blob = new Blob([JSON.stringify(rows, null, 2)], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'acsi_tesserati_completi.json';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  console.log('[DIS_ASTER ACSI] Completato! File scaricato: acsi_tesserati_completi.json (' + rows.length + ' record)');
+    if (INCLUDE_DETAILS && rows.length > 0) {
+      console.log('[DIS_ASTER ACSI] Scaricamento dettagli (email/telefono) per ' + rows.length + ' schede...');
+      for (let i = 0; i < rows.length; i++) {
+        const item = rows[i];
+        const id = item?.id;
+        if (!id) continue;
+        try {
+          const dq = new URLSearchParams({
+            id: String(id),
+            idsportingclub: CLUB_ID,
+            enrolledstate: ENROLLED_STATE,
+          });
+          const detail = await fetchJson(apiPrefix + '/enrolled-user-draft/view?' + dq.toString());
+          const detailObj = detail?.data && typeof detail.data === 'object' ? detail.data : detail;
+          rows[i] = { ...item, ...(detailObj && !Array.isArray(detailObj) ? detailObj : {}), detail: detailObj };
+        } catch (err) {
+          console.warn('[DIS_ASTER ACSI] Dettaglio saltato per ID ' + id, err);
+        }
+        if ((i + 1) % 25 === 0) {
+          console.log('[DIS_ASTER ACSI] Dettagli: ' + (i + 1) + '/' + rows.length);
+        }
+        await new Promise((r) => setTimeout(r, 140));
+      }
+    }
+
+    const blob = new Blob([JSON.stringify(rows, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'acsi_tesserati_completi.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    console.log('[DIS_ASTER ACSI] Completato! File scaricato: acsi_tesserati_completi.json (' + rows.length + ' record)');
+  } catch (err) {
+    console.error('[DIS_ASTER ACSI] Errore estrazione:', err);
+    console.warn('[DIS_ASTER ACSI] Verifica di aver effettuato l’accesso su ' + window.location.origin + ' nella pagina Tesseramenti in Bozza e riprova.');
+  }
 })();`;
 }
 

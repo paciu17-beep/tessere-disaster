@@ -1419,16 +1419,29 @@ export function LineupArchivio({
   return (
     <div className="space-y-6">
       {/* Header & Actions */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
+      <div
+        className={`flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
+          !isAdmin && soci.length <= 1 ? 'max-w-[400px] mx-auto w-full text-center lg:text-left' : ''
+        }`}
+      >
+        <div className={!isAdmin && soci.length <= 1 ? 'w-full' : undefined}>
           <h1 className="text-2xl font-semibold text-zinc-100">
             {isAdmin ? 'Libro Soci APS · Lineup' : 'Le Mie Tessere'}
           </h1>
           <p className="text-sm text-zinc-400 tabular-nums mt-0.5">
-            {totalCount} {totalCount === 1 ? 'tesserato registrato' : 'tesserati registrati'}
-            {isAdmin && ceasedCount > 0 ? ` · ${ceasedCount} cessati in storico` : ''}
-            {hasMoreOnServer ? ` · ${soci.length} caricati` : ''}
-            {searchQuery.trim() ? ` · ${filteredSoci.length} risultati` : ''}
+            {isAdmin ? (
+              <>
+                {totalCount} {totalCount === 1 ? 'tesserato registrato' : 'tesserati registrati'}
+                {ceasedCount > 0 ? ` · ${ceasedCount} cessati in storico` : ''}
+                {hasMoreOnServer ? ` · ${soci.length} caricati` : ''}
+                {searchQuery.trim() ? ` · ${filteredSoci.length} risultati` : ''}
+              </>
+            ) : (
+              <>
+                {totalCount} {totalCount === 1 ? 'tessera registrata' : 'tessere registrate'}
+                {searchQuery.trim() ? ` · ${filteredSoci.length} risultati` : ''}
+              </>
+            )}
           </p>
         </div>
 
@@ -1875,7 +1888,8 @@ export function LineupArchivio({
         </section>
       )}
 
-      {/* Search & Batch Bar */}
+      {/* Search & Batch Bar (shown for admins or members with multiple cards) */}
+      {(isAdmin || soci.length > 1) && (
       <div className="bg-[#171a21] border border-[#272b36] rounded-xl p-4 space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="relative flex-1">
@@ -1884,7 +1898,11 @@ export function LineupArchivio({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cerca per cognome, nome, CF, email, n. tessera o progressivo..."
+              placeholder={
+                isAdmin
+                  ? 'Cerca per cognome, nome, CF, email, n. tessera o progressivo...'
+                  : 'Cerca tra le tue tessere per nome o Codice Fiscale...'
+              }
               className="w-full pl-10 pr-4 py-2 bg-[#0e1015] border border-[#2d3240] rounded-lg text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500 transition-colors"
             />
           </div>
@@ -2051,10 +2069,17 @@ export function LineupArchivio({
           </div>
         )}
       </div>
+      )}
 
       {/* Member Card Grid (Soci only) vs Admin Data Table */}
       {!isAdmin && !loading && filteredSoci.length > 0 ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 justify-items-start">
+        <div
+          className={
+            filteredSoci.length === 1
+              ? 'flex justify-center'
+              : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6 justify-items-center'
+          }
+        >
           {filteredSoci.map((s) => {
             const expiry = expiryById.get(s.id) ?? getMembershipExpiryInfo(s);
             return (
@@ -2062,7 +2087,6 @@ export function LineupArchivio({
                 key={s.id}
                 socio={s}
                 expiry={expiry}
-                associationSettings={associationSettings}
                 onOpenCodeModal={(socioItem, mode) =>
                   setCodeModal({ socio: socioItem, mode })
                 }
@@ -2072,7 +2096,11 @@ export function LineupArchivio({
           })}
         </div>
       ) : (
-      <div className="bg-[#171a21] border border-[#272b36] rounded-xl overflow-hidden">
+      <div
+        className={`bg-[#171a21] border border-[#272b36] rounded-xl overflow-hidden ${
+          !isAdmin && soci.length === 0 ? 'max-w-[400px] mx-auto w-full' : ''
+        }`}
+      >
         {loading ? (
           <div className="divide-y divide-[#272b36]">
             {Array.from({ length: 5 }).map((_, i) => (
@@ -2420,21 +2448,21 @@ export function LineupArchivio({
                         QR Code{isAdmin && s.tesseraQrImage ? ' ✓' : ''}
                       </span>
                     </button>
-                    <button
-                      type="button"
-                      disabled={downloadingPdfId === s.id}
-                      onClick={() => void handleDownloadSocioPdf(s)}
-                      className={`inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-semibold rounded-md transition-colors cursor-pointer disabled:cursor-not-allowed ${
-                        isAdmin ? '' : 'col-span-2 sm:col-span-1'
-                      }`}
-                    >
-                      {downloadingPdfId === s.id ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <FileDown className="w-3.5 h-3.5" />
-                      )}
-                      PDF
-                    </button>
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        disabled={downloadingPdfId === s.id}
+                        onClick={() => void handleDownloadSocioPdf(s)}
+                        className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-semibold rounded-md transition-colors cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        {downloadingPdfId === s.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <FileDown className="w-3.5 h-3.5" />
+                        )}
+                        PDF
+                      </button>
+                    )}
                     {isAdmin && (
                       <>
                         <button

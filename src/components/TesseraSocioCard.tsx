@@ -2,20 +2,17 @@ import { useEffect, useRef, useState } from 'react';
 import JsBarcode from 'jsbarcode';
 import {
   AlertTriangle,
-  FileDown,
   ImageDown,
   Loader2,
   QrCode,
   ScanBarcode,
 } from 'lucide-react';
-import type { AssociationSettings, Socio } from '../types';
+import type { Socio } from '../types';
 import type { MembershipExpiryInfo } from '../utils/membershipExpiry';
-import { generaSocioPDF } from '../utils/pdfGenerator';
 
 interface TesseraSocioCardProps {
   socio: Socio;
   expiry: MembershipExpiryInfo;
-  associationSettings: AssociationSettings;
   onOpenCodeModal: (socio: Socio, mode: 'barcode' | 'qr') => void;
   onNotify: (message: string) => void;
 }
@@ -441,13 +438,11 @@ export async function downloadTesseraSocioPng(
 export function TesseraSocioCard({
   socio,
   expiry,
-  associationSettings,
   onOpenCodeModal,
   onNotify,
 }: TesseraSocioCardProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [savingPng, setSavingPng] = useState(false);
-  const [savingPdf, setSavingPdf] = useState(false);
 
   const cleanCf = (socio.cf || '').trim().toUpperCase();
   const fullName = `${socio.cognome || ''} ${socio.nome || ''}`.trim();
@@ -489,25 +484,12 @@ export function TesseraSocioCard({
     }
   };
 
-  const handleSavePdf = async () => {
-    if (savingPdf) return;
-    setSavingPdf(true);
-    try {
-      await generaSocioPDF(socio, associationSettings);
-      onNotify(`Modulo PDF scaricato per ${fullName}.`);
-    } catch {
-      onNotify('Impossibile generare il modulo PDF.');
-    } finally {
-      setSavingPdf(false);
-    }
-  };
-
   return (
-    <div className="w-full max-w-[360px] space-y-2.5">
+    <div className="w-full max-w-[400px] space-y-3">
       {/* Bancomat / ISO 7810 ID-1 Card (85.6 x 54 mm proportion) */}
-      <article className="bg-[#13161c] border border-[#2b303d] rounded-xl overflow-hidden flex flex-col sm:aspect-[85.6/54]">
+      <article className="bg-[#13161c] border border-[#2b303d] rounded-xl overflow-hidden flex flex-col shadow-lg sm:aspect-[85.6/54]">
         <div className="h-1 bg-amber-500 w-full shrink-0" />
-        <div className="p-3 flex-1 flex flex-col justify-between gap-2 min-h-0">
+        <div className="p-3.5 flex-1 flex flex-col justify-between gap-2.5 min-h-0">
           {/* Card Header with DIS_ASTER APS Logo */}
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#272b36]">
             <div className="min-w-0 leading-tight space-y-0.5">
@@ -563,7 +545,7 @@ export function TesseraSocioCard({
               <svg
                 ref={svgRef}
                 aria-label={`Codice a barre Codice Fiscale ${cleanCf}`}
-                className="w-full max-w-[215px] h-auto"
+                className="w-full max-w-[225px] h-auto"
               />
             </div>
 
@@ -592,44 +574,30 @@ export function TesseraSocioCard({
       )}
 
       {/* Actions */}
-      <div className="grid grid-cols-2 gap-2">
+      <div className="space-y-2">
         <button
           type="button"
           disabled={savingPng}
           onClick={() => void handleSavePng()}
-          className="col-span-2 inline-flex items-center justify-center gap-2 min-h-[40px] px-3.5 py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-zinc-950 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap"
+          className="w-full inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-zinc-950 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
         >
           {savingPng ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <Loader2 className="w-4 h-4 animate-spin" />
           ) : (
-            <ImageDown className="w-3.5 h-3.5" />
+            <ImageDown className="w-4 h-4" />
           )}
           Salva Tessera
         </button>
 
-        <button
-          type="button"
-          disabled={savingPdf}
-          onClick={() => void handleSavePdf()}
-          className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-semibold rounded-md transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
-        >
-          {savingPdf ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-          ) : (
-            <FileDown className="w-3.5 h-3.5" />
-          )}
-          PDF
-        </button>
-
-        <div className="grid grid-cols-2 gap-1.5">
+        <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
             onClick={() => onOpenCodeModal(socio, 'barcode')}
             title="Ingrandisci Codice a barre"
-            className="inline-flex items-center justify-center gap-1 min-h-[40px] px-2 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-[#2d3240] text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-[#171a21] hover:bg-zinc-800 text-zinc-100 border border-[#272b36] text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap"
           >
             <ScanBarcode className="w-3.5 h-3.5 text-amber-400" />
-            Bar
+            Barcode
           </button>
 
           <button
@@ -641,10 +609,10 @@ export function TesseraSocioCard({
                 ? 'Ingrandisci QR Code'
                 : 'QR Code disponibile dopo aggiornamento da parte della Reception'
             }
-            className="inline-flex items-center justify-center gap-1 min-h-[40px] px-2 py-2 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-zinc-100 border border-[#2d3240] text-xs font-medium rounded-md transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-[#171a21] hover:bg-zinc-800 disabled:opacity-40 text-zinc-100 border border-[#272b36] text-xs font-medium rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
           >
             <QrCode className="w-3.5 h-3.5 text-amber-400" />
-            QR
+            QR Code
           </button>
         </div>
       </div>

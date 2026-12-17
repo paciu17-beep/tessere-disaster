@@ -1005,19 +1005,21 @@ export default function App() {
               </div>
 
               <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-3 shrink-0">
-                <button
-                  type="button"
-                  disabled={downloadingPdf}
-                  onClick={() => void handleDownloadSocioPdf(submittedReceipt)}
-                  className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
-                >
-                  {downloadingPdf ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <FileDown className="w-4 h-4" />
-                  )}
-                  Scarica Modulo PDF
-                </button>
+                {admin && (
+                  <button
+                    type="button"
+                    disabled={downloadingPdf}
+                    onClick={() => void handleDownloadSocioPdf(submittedReceipt)}
+                    className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
+                  >
+                    {downloadingPdf ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <FileDown className="w-4 h-4" />
+                    )}
+                    Scarica Modulo PDF
+                  </button>
+                )}
                 {user && !admin && !sharedAccess && (
                   <button
                     type="button"
@@ -1052,7 +1054,7 @@ export default function App() {
               <span>{toast.message}</span>
             </div>
             <div className="flex items-center gap-3">
-              {toast.socioForPdf && (
+              {admin && toast.socioForPdf && (
                 <button
                   type="button"
                   disabled={downloadingPdf}

@@ -25,22 +25,113 @@ export interface AcsiExtractorOptions {
   includeDetails: boolean;
 }
 
-function flattenAcsiRecord(record: Record<string, unknown>): Record<string, unknown> {
-  const merged: Record<string, unknown> = { ...record };
-  const nestedKeys = ['detail', 'details', 'view', 'user', 'anagrafica', 'enrolled_user', 'member'];
-  for (const key of nestedKeys) {
-    const sub = record[key];
-    if (sub && typeof sub === 'object' && !Array.isArray(sub)) {
-      for (const [k, v] of Object.entries(sub as Record<string, unknown>)) {
-        if (merged[k] === undefined || merged[k] === null || String(merged[k]).trim() === '') {
-          merged[k] = v;
+const IGNORED_NESTED_KEYS = new Set([
+  'club',
+  'sportingclub',
+  'sporting_club',
+  'association',
+  'sodalizio',
+  'entity',
+  'committee',
+  'comitato',
+  'federation',
+  'company',
+  'organization',
+  'admin',
+  'creator',
+  'created_by',
+  'updated_by',
+  'insurance',
+  'assicurazione',
+]);
+
+const PRIORITY_NESTED_KEYS = [
+  'detail',
+  'details',
+  'view',
+  'data',
+  'result',
+  'item',
+  'record',
+  'user',
+  'anagrafica',
+  'enrolled_user',
+  'enrolledUser',
+  'enrolled_user_draft',
+  'enrolledUserDraft',
+  'member',
+  'socio',
+  'person',
+  'persona',
+  'profile',
+  'profilo',
+  'contacts',
+  'contatti',
+  'contact',
+];
+
+function collectFlattenedScalarFields(
+  source: unknown,
+  target: Record<string, unknown>,
+  depth = 0
+): void {
+  if (!source || typeof source !== 'object' || depth > 5) return;
+
+  if (Array.isArray(source)) {
+    for (const entry of source) {
+      if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+        const obj = entry as Record<string, unknown>;
+        // Handle [{ type: 'email'|'mobile'|..., value: '...' }] contact lists
+        const typeStr = String(obj.type ?? obj.kind ?? obj.label ?? obj.name ?? '').toLowerCase();
+        const val = obj.value ?? obj.valore ?? obj.text ?? obj.contact ?? obj.address ?? obj.number;
+        if (typeStr && val !== undefined && val !== null && String(val).trim() !== '') {
+          if (/mail|pec/i.test(typeStr) && !target.email) {
+            target.email = val;
+          } else if (/cell|mobile|phone|tel/i.test(typeStr) && !target.cellulare) {
+            target.cellulare = val;
+          }
         }
+        collectFlattenedScalarFields(obj, target, depth + 1);
+      }
+    }
+    return;
+  }
+
+  const obj = source as Record<string, unknown>;
+  for (const [k, v] of Object.entries(obj)) {
+    if (v === undefined || v === null) continue;
+    if (typeof v !== 'object') {
+      if (
+        String(v).trim() !== '' &&
+        (target[k] === undefined || target[k] === null || String(target[k]).trim() === '')
+      ) {
+        target[k] = v;
       }
     }
   }
 
+  // First traverse priority nested member/detail keys
+  for (const key of PRIORITY_NESTED_KEYS) {
+    if (obj[key] && typeof obj[key] === 'object') {
+      collectFlattenedScalarFields(obj[key], target, depth + 1);
+    }
+  }
+
+  // Then traverse any other non-club object/array properties
+  for (const [k, v] of Object.entries(obj)) {
+    if (!v || typeof v !== 'object') continue;
+    if (PRIORITY_NESTED_KEYS.includes(k)) continue;
+    if (IGNORED_NESTED_KEYS.has(k.toLowerCase())) continue;
+    collectFlattenedScalarFields(v, target, depth + 1);
+  }
+}
+
+function flattenAcsiRecord(record: Record<string, unknown>): Record<string, unknown> {
+  const merged: Record<string, unknown> = {};
+  collectFlattenedScalarFields(record, merged, 0);
+
   // Normalize common ACSI view/index aliases before passing to parseExcelRows
-  const pickFirst = (keys: string[]): unknown => {
+  const pickFirst = (keys: string[], regexFallback?: RegExp): unknown => {
     for (const k of keys) {
       const found = Object.keys(merged).find(
         (mk) => mk.toLowerCase() === k.toLowerCase()
@@ -53,6 +144,14 @@ function flattenAcsiRecord(record: Record<string, unknown>): Record<string, unkn
       ) {
         return merged[found];
       }
+    }
+    if (regexFallback) {
+      const found = Object.keys(merged).find((mk) => {
+        if (!regexFallback.test(mk)) return false;
+        const val = merged[mk];
+        return val !== undefined && val !== null && String(val).trim() !== '';
+      });
+      if (found) return merged[found];
     }
     return undefined;
   };
@@ -69,18 +168,51 @@ function flattenAcsiRecord(record: Record<string, unknown>): Record<string, unkn
     'codiceFiscale',
     'cf',
   ]);
-  const email = pickFirst(['email', 'e_mail', 'mail', 'pec']);
-  const phone = pickFirst([
-    'cellulare',
-    'telefono',
-    'phone',
-    'mobile',
-    'cellphone',
-    'cell_phone',
-    'telephone',
-    'phone_number',
-    'tel',
-  ]);
+  const email = pickFirst(
+    [
+      'email',
+      'e_mail',
+      'e-mail',
+      'email_address',
+      'emailaddress',
+      'mail',
+      'mail_address',
+      'user_email',
+      'pec',
+      'recapito_email',
+      'contatto_email',
+    ],
+    /^(?!.*(?:club|sodalizio|assoc|admin)).*(?:e[-_]?mail|pec)/i
+  );
+  const phone = pickFirst(
+    [
+      'cellulare',
+      'numero_cellulare',
+      'num_cellulare',
+      'cell',
+      'cellphone',
+      'cell_phone',
+      'cellnumber',
+      'cell_number',
+      'mobile',
+      'mobilephone',
+      'mobile_phone',
+      'mobilenumber',
+      'mobile_number',
+      'telefono',
+      'numero_telefono',
+      'tel',
+      'phone',
+      'phonenumber',
+      'phone_number',
+      'telephone',
+      'telephone_number',
+      'tel_cellulare',
+      'recapito_telefonico',
+      'whatsapp',
+    ],
+    /^(?!.*(?:fax|club|sodalizio|assoc|id|code|pref)).*(?:cell|mobile|phone|telefono|\btel\b|whatsapp)/i
+  );
   const id = pickFirst(['id', 'idenrolleduser', 'id_enrolled_user']);
   const cardnumber = pickFirst(['cardnumber', 'card_number', 'tessera', 'numero_tessera']);
   const validFrom = pickFirst([
@@ -562,23 +694,126 @@ export function buildAcsiExtractorScript(options: AcsiExtractorOptions): string 
       await new Promise((r) => setTimeout(r, 120));
     }
 
+    const unwrapDetailObject = (raw) => {
+      let cur = raw;
+      for (let d = 0; d < 4 && cur && typeof cur === 'object'; d++) {
+        if (Array.isArray(cur)) {
+          cur = cur.length > 0 ? cur[0] : null;
+          continue;
+        }
+        if (cur.data && typeof cur.data === 'object' && !cur.taxcode && !cur.email && !cur.cellulare && !cur.phone && !cur.mobile) {
+          cur = cur.data;
+          continue;
+        }
+        if (cur.result && typeof cur.result === 'object' && !cur.taxcode && !cur.email) {
+          cur = cur.result;
+          continue;
+        }
+        if (cur.item && typeof cur.item === 'object' && !cur.taxcode && !cur.email) {
+          cur = cur.item;
+          continue;
+        }
+        break;
+      }
+      return cur && typeof cur === 'object' && !Array.isArray(cur) ? cur : raw;
+    };
+
+    const extractDetailContacts = (obj, out = {}) => {
+      if (!obj || typeof obj !== 'object') return out;
+      if (Array.isArray(obj)) {
+        for (const el of obj) extractDetailContacts(el, out);
+        return out;
+      }
+      for (const [k, v] of Object.entries(obj)) {
+        if (v !== null && v !== undefined && typeof v !== 'object') {
+          const lk = k.toLowerCase();
+          if (String(v).trim() !== '' && out[k] === undefined) {
+            out[k] = v;
+          }
+          if (!out.email && /^(?!.*club).*(?:e[-_]?mail|pec)/i.test(lk) && String(v).includes('@')) {
+            out.email = v;
+          }
+          if (!out.cellulare && /^(?!.*(?:fax|club|id|code|pref)).*(?:cell|mobile|phone|telefono|\\btel\\b)/i.test(lk) && /\\d{5,}/.test(String(v))) {
+            out.cellulare = v;
+          }
+        }
+      }
+      for (const [k, v] of Object.entries(obj)) {
+        if (v && typeof v === 'object' && !/^(club|sporting_?club|association|insurance)$/i.test(k)) {
+          extractDetailContacts(v, out);
+        }
+      }
+      return out;
+    };
+
+    let resolvedViewBuilder = null;
     if (INCLUDE_DETAILS && rows.length > 0) {
       console.log('[DIS_ASTER ACSI] Scaricamento dettagli (email/telefono) per ' + rows.length + ' schede...');
+      const clubParam = baseQuery.get('idsportingclub') || CLUB_ID;
+      let perfViewBase = '';
+      try {
+        const entries = performance.getEntriesByType('resource') || [];
+        const vHit = [...entries].reverse().find((e) => typeof e.name === 'string' && /\\/enrolled-user(?:-draft)?\\/(?:view|show|detail)/i.test(e.name));
+        if (vHit) {
+          const vu = new URL(normalizeOrigin(vHit.name));
+          perfViewBase = vu.origin + vu.pathname.replace(/\\/\\d+$/, '');
+        }
+      } catch {}
+
       for (let i = 0; i < rows.length; i++) {
         const item = rows[i];
-        const id = item?.id;
+        const id = item?.id ?? item?.idenrolleduser ?? item?.id_enrolled_user;
         if (!id) continue;
-        try {
-          const dq = new URLSearchParams({
-            id: String(id),
-            idsportingclub: baseQuery.get('idsportingclub') || CLUB_ID,
-            enrolledstate: ENROLLED_STATE,
-          });
-          const detail = await fetchJson(apiPrefix + viewPath + '?' + dq.toString());
-          const detailObj = detail?.data && typeof detail.data === 'object' ? detail.data : detail;
-          rows[i] = { ...item, ...(detailObj && !Array.isArray(detailObj) ? detailObj : {}), detail: detailObj };
-        } catch (err) {
-          console.warn('[DIS_ASTER ACSI] Dettaglio saltato per ID ' + id, err);
+        const itemState = item?.enrolledstate || item?.state || baseQuery.get('enrolledstate') || ENROLLED_STATE;
+
+        const builders = resolvedViewBuilder
+          ? [resolvedViewBuilder]
+          : [
+              ...(perfViewBase
+                ? [
+                    (rid) => perfViewBase + '?' + new URLSearchParams({ id: String(rid), idsportingclub: clubParam, ...(itemState ? { enrolledstate: String(itemState) } : {}) }).toString(),
+                    (rid) => perfViewBase + '?' + new URLSearchParams({ id: String(rid), idsportingclub: clubParam }).toString(),
+                    (rid) => perfViewBase + '/' + encodeURIComponent(String(rid)),
+                  ]
+                : []),
+              (rid) => apiPrefix + viewPath + '?' + new URLSearchParams({ id: String(rid), idsportingclub: clubParam, enrolledstate: String(itemState) }).toString(),
+              (rid) => apiPrefix + viewPath + '?' + new URLSearchParams({ id: String(rid), idsportingclub: clubParam }).toString(),
+              (rid) => apiPrefix + viewPath + '?' + new URLSearchParams({ id: String(rid) }).toString(),
+              (rid) => apiPrefix + viewPath + '/' + encodeURIComponent(String(rid)) + '?' + new URLSearchParams({ idsportingclub: clubParam }).toString(),
+              (rid) => apiPrefix + viewPath + '/' + encodeURIComponent(String(rid)),
+              (rid) => apiPrefix + '/enrolled-user/view?' + new URLSearchParams({ id: String(rid), idsportingclub: clubParam }).toString(),
+              (rid) => apiPrefix + '/enrolled-user-draft/show?' + new URLSearchParams({ id: String(rid), idsportingclub: clubParam }).toString(),
+            ];
+
+        let loaded = false;
+        let lastErr = null;
+        for (const buildUrl of builders) {
+          try {
+            const rawDetail = await fetchJson(buildUrl(id));
+            const detailObj = unwrapDetailObject(rawDetail);
+            const flatDetail = extractDetailContacts(detailObj, {});
+            rows[i] = {
+              ...item,
+              ...(flatDetail && typeof flatDetail === 'object' ? flatDetail : {}),
+              ...(detailObj && typeof detailObj === 'object' && !Array.isArray(detailObj) ? detailObj : {}),
+              detail: rawDetail,
+            };
+            resolvedViewBuilder = buildUrl;
+            loaded = true;
+            if (i === 0) {
+              console.log('[DIS_ASTER ACSI] Endpoint dettaglio OK:', buildUrl(id));
+            }
+            break;
+          } catch (err) {
+            lastErr = err;
+          }
+        }
+        if (!loaded) {
+          if (i === 0) {
+            console.warn('[DIS_ASTER ACSI] Nessun endpoint dettaglio ha risposto (email/tel non trovati automaticamente):', lastErr);
+          } else {
+            console.warn('[DIS_ASTER ACSI] Dettaglio saltato per ID ' + id, lastErr);
+          }
         }
         if ((i + 1) % 25 === 0) {
           console.log('[DIS_ASTER ACSI] Dettagli: ' + (i + 1) + '/' + rows.length);
@@ -587,6 +822,9 @@ export function buildAcsiExtractorScript(options: AcsiExtractorOptions): string 
       }
     }
 
+    const withEmail = rows.filter((r) => Boolean(r?.email || r?.mail || r?.e_mail || r?.detail?.email)).length;
+    const withPhone = rows.filter((r) => Boolean(r?.cellulare || r?.telefono || r?.mobile || r?.phone || r?.cell || r?.detail?.cellulare || r?.detail?.phone)).length;
+
     const blob = new Blob([JSON.stringify(rows, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -594,7 +832,15 @@ export function buildAcsiExtractorScript(options: AcsiExtractorOptions): string 
     document.body.appendChild(a);
     a.click();
     a.remove();
-    console.log('[DIS_ASTER ACSI] Completato! File scaricato: acsi_tesserati_completi.json (' + rows.length + ' record)');
+    console.log(
+      '[DIS_ASTER ACSI] Completato! File scaricato: acsi_tesserati_completi.json (' +
+        rows.length +
+        ' record · con email: ' +
+        withEmail +
+        ' · con cellulare/tel: ' +
+        withPhone +
+        ')'
+    );
   } catch (err) {
     console.error('[DIS_ASTER ACSI] Errore estrazione:', err);
     console.warn('[DIS_ASTER ACSI] Verifica di aver effettuato l’accesso su ' + window.location.origin + ' nella pagina Tesseramenti in Bozza e riprova.');

@@ -580,7 +580,7 @@ export default function App() {
     <div className="min-h-screen bg-[#0e1015] text-zinc-100 flex flex-col">
       {/* Top Bar Contract: 3 zones separated by gap-8 on desktop, compact single row on mobile */}
       <header className="border-b border-[#272b36] bg-[#13161c]">
-        <div className="max-w-[1220px] mx-auto px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between gap-2 sm:gap-8">
+        <div className="max-w-[1220px] mx-auto px-4 sm:px-6 py-3 sm:py-3.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-3 gap-y-2.5 sm:gap-6">
           {/* Zone 1: Brand logo */}
           <a
             href="#top"
@@ -594,14 +594,18 @@ export default function App() {
             <img
               src={`${import.meta.env.BASE_URL}assets/aistudio/image_1f59cba4_f2cd140f.jpg`}
               alt="APS DIS_ASTER"
-              className="h-7 sm:h-9 w-auto max-w-[130px] sm:max-w-[175px] object-contain mix-blend-lighten select-none"
+              className="h-7 sm:h-9 w-auto max-w-[120px] sm:max-w-[170px] object-contain mix-blend-lighten select-none"
             />
           </a>
 
-          {/* Zone 2: Concise single-line navigation links */}
+          {/* Zone 2: Navigation links (second row on mobile when logged in, single row on sm+) */}
           <nav
             aria-label="Navigazione principale"
-            className="flex items-center gap-1.5 sm:gap-3 text-xs sm:text-sm font-medium min-w-0"
+            className={`${
+              user
+                ? 'flex basis-full order-3 pt-2.5 border-t border-[#222631]'
+                : 'hidden'
+            } sm:flex sm:basis-auto sm:order-none sm:pt-0 sm:border-t-0 items-center gap-1.5 sm:gap-2.5 text-xs sm:text-sm font-medium min-w-0`}
           >
             <button
               type="button"
@@ -646,7 +650,7 @@ export default function App() {
           </nav>
 
           {/* Zone 3: Install & Auth actions */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 ml-auto sm:ml-0">
             <PWAInstallButton />
             {!authReady ? (
               <span className="text-xs text-zinc-500 whitespace-nowrap">
@@ -657,7 +661,7 @@ export default function App() {
                 type="button"
                 onClick={() => void handleSignOut()}
                 title={user.email || 'Account Google'}
-                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-2.5 sm:px-3.5 py-2 bg-[#171a21] hover:bg-zinc-800 border border-[#272b36] text-zinc-200 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-3.5 py-1.5 sm:py-2 bg-[#171a21] hover:bg-zinc-800 border border-[#272b36] text-zinc-200 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <LogOut className="w-3.5 h-3.5 text-zinc-400" />
                 <span>Esci</span>
@@ -667,7 +671,7 @@ export default function App() {
                 type="button"
                 disabled={signingIn}
                 onClick={() => void handleSignIn()}
-                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 sm:px-4 py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-zinc-950 text-xs font-semibold rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-[40px] px-3 sm:px-4 py-1.5 sm:py-2 bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-zinc-950 text-xs font-semibold rounded-lg transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap shrink-0"
               >
                 <LogIn className="w-3.5 h-3.5" />
                 <span>{signingIn ? 'Accesso...' : 'Accedi'}</span>
@@ -677,7 +681,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="flex-1 max-w-[1220px] w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+      <main className="flex-1 max-w-[1220px] w-full mx-auto px-4 sm:px-6 py-4 sm:py-8 space-y-4 sm:space-y-6">
         {authError && (
           <div
             role="alert"

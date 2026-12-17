@@ -846,24 +846,24 @@ export function SocioForm({
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-[380px_1fr] xl:grid-cols-[410px_1fr] gap-6 xl:gap-8 items-start">
+    <div className="grid grid-cols-1 lg:grid-cols-[380px_1fr] xl:grid-cols-[410px_1fr] gap-4 sm:gap-6 xl:gap-8 items-start">
       {/* Left column: Association summary, legal disclosures & PC-only admin quick search */}
-      <div className="space-y-6 lg:self-stretch">
-        <aside className="bg-[#171a21] border border-[#272b36] rounded-xl p-5 sm:p-6 divide-y divide-[#272b36]">
-        <div className="pb-5 space-y-4">
+      <div className="space-y-4 sm:space-y-6 lg:self-stretch">
+        <aside className="bg-[#171a21] border border-[#272b36] rounded-xl p-4 sm:p-6 divide-y divide-[#272b36]">
+        <div className="pb-4 sm:pb-5 space-y-3 sm:space-y-4">
           <div className="space-y-1">
             <p className="text-xs font-medium text-amber-400 tracking-wide">
               Domanda di Tesseramento ACSI
             </p>
-            <h1 className="text-2xl font-semibold text-zinc-100 text-balance">
+            <h1 className="text-xl sm:text-2xl font-semibold text-zinc-100 text-balance">
               APS DIS_ASTER
             </h1>
-            <p className="text-sm text-zinc-400">
+            <p className="text-xs sm:text-sm text-zinc-400">
               Via IV Novembre, 26013 Crema (CR)
             </p>
           </div>
 
-          <div className="pt-4 border-t border-[#272b36] space-y-2.5 text-sm">
+          <div className="pt-3.5 sm:pt-4 border-t border-[#272b36] space-y-2 sm:space-y-2.5 text-sm">
             <div className="flex items-center justify-between gap-4">
               <span className="text-zinc-400">Valida tessera</span>
               <span className="text-zinc-100 font-medium tabular-nums">365 giorni</span>
@@ -1022,7 +1022,7 @@ export function SocioForm({
           </div>
         </div>
 
-        <div className="pt-5 space-y-3">
+        <div className="pt-4 sm:pt-5 space-y-2.5 sm:space-y-3">
           <div className="flex items-center gap-2 text-zinc-100 font-medium text-sm">
             <FileText className="w-4 h-4 text-amber-400 shrink-0" />
             <span>Dichiarazione ACSI &amp; GDPR</span>

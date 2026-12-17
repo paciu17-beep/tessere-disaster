@@ -16,10 +16,11 @@ export const PWAInstallButton: React.FC = () => {
         type="button"
         onClick={() => void install()}
         title="Installa l'app sul dispositivo"
-        className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-2.5 sm:px-3 py-2 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/50 text-amber-300 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+        className="inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-3 py-1.5 sm:py-2 bg-[#171a21] hover:bg-zinc-800 border border-[#2d3240] text-zinc-200 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
       >
-        <Download className="w-3.5 h-3.5 shrink-0" />
-        <span>Installa app</span>
+        <Download className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+        <span className="sm:hidden">Installa</span>
+        <span className="hidden sm:inline">Installa app</span>
       </button>
     );
   }
@@ -31,9 +32,10 @@ export const PWAInstallButton: React.FC = () => {
           type="button"
           onClick={() => setShowIOSGuide(true)}
           title="Aggiungi alla schermata Home su iPhone / iPad"
-          className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-2.5 sm:px-3 py-2 bg-[#171a21] hover:bg-zinc-800 border border-[#272b36] text-amber-300 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          className="inline-flex items-center justify-center gap-1.5 min-h-[38px] sm:min-h-[40px] px-2.5 sm:px-3 py-1.5 sm:py-2 bg-[#171a21] hover:bg-zinc-800 border border-[#2d3240] text-zinc-200 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
         >
-          <Download className="w-3.5 h-3.5 shrink-0" />
+          <Download className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          <span className="sm:hidden">Installa</span>
           <span className="hidden sm:inline">Installa app</span>
         </button>
 

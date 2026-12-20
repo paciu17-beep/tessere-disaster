@@ -1,7 +1,7 @@
 import JSZip from 'jszip';
 import type { ImportedRowPreview } from '../types';
 import { decodeCodiceFiscale } from './codiceFiscaleCodec';
-import { parseExcelRows } from './validation';
+import { normalizePhoneNumber, parseExcelRows } from './validation';
 
 export interface AcsiSyncMemberData {
   cognome: string;
@@ -1035,7 +1035,7 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     nome: (member.nome || '').trim().toUpperCase(),
     cf: (member.cf || '').trim().toUpperCase(),
     email: (member.email || '').trim().toLowerCase(),
-    telefono: (member.telefono || '').trim(),
+    telefono: normalizePhoneNumber(member.telefono),
     dataNascita: member.dataNascita || cfDecoded?.dataNascita || '',
     luogoNascita: member.luogoNascita || cfDecoded?.luogoNascita || '',
     sesso: member.sesso || cfDecoded?.sesso || '',

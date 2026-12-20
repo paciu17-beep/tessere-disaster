@@ -75,6 +75,7 @@ import {
 import {
   isIssuedAcsiCardNumber,
   isNumericDraftCardNumber,
+  normalizePhoneNumber,
   parseExcelRows,
 } from '../utils/validation';
 import { AcsiToolsModal } from './AcsiToolsModal';
@@ -314,7 +315,7 @@ export function LineupArchivio({
       nome: (s.nome || '').trim().toUpperCase(),
       cf: (s.cf || '').trim().toUpperCase(),
       email: (s.email || '').trim().toLowerCase(),
-      telefono: (s.telefono || '').trim(),
+      telefono: normalizePhoneNumber(s.telefono),
       dataNascita: birth.dataNascita || '',
       luogoNascita: birth.luogoNascita || '',
       sesso: birth.sesso || '',
@@ -1285,7 +1286,16 @@ export function LineupArchivio({
         if (existing) {
           const updateFields: Record<string, unknown> = {};
           if (!existing.email && row.email) updateFields.email = row.email;
-          if (!existing.telefono && row.telefono) updateFields.telefono = row.telefono;
+          const normalizedExistingTel = normalizePhoneNumber(existing.telefono);
+          if (!existing.telefono && row.telefono) {
+            updateFields.telefono = normalizePhoneNumber(row.telefono);
+          } else if (
+            existing.telefono &&
+            normalizedExistingTel &&
+            normalizedExistingTel !== existing.telefono
+          ) {
+            updateFields.telefono = normalizedExistingTel;
+          }
           if (
             row.numeroTessera &&
             (!existing.numeroTessera ||
@@ -1337,7 +1347,7 @@ export function LineupArchivio({
           nome: row.nome,
           cf: row.cf,
           email: row.email,
-          telefono: row.telefono,
+          telefono: normalizePhoneNumber(row.telefono),
           consenso24: row.consenso24,
           consenso25: row.consenso25,
           autorizzazioneImmagine: row.autorizzazioneImmagine,
@@ -1812,7 +1822,7 @@ export function LineupArchivio({
                               ·
                             </span>
                             <span className="font-mono text-xs text-zinc-400 tabular-nums">
-                              {socio.telefono || '—'}
+                              {normalizePhoneNumber(socio.telefono) || '—'}
                             </span>
                           </div>
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs tabular-nums">
@@ -2322,7 +2332,7 @@ export function LineupArchivio({
                   <div className="space-y-1.5 text-xs text-zinc-400">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                       <span className="font-mono text-zinc-300 tabular-nums">
-                        {s.telefono || '—'}
+                        {normalizePhoneNumber(s.telefono) || '—'}
                       </span>
                       <span className="text-zinc-600" aria-hidden="true">
                         ·
@@ -2849,7 +2859,7 @@ export function LineupArchivio({
                       </td>
                       <td className="py-3 px-2.5 align-middle min-w-0">
                         <div className="font-mono text-xs text-zinc-200 tabular-nums truncate">
-                          {s.telefono || '—'}
+                          {normalizePhoneNumber(s.telefono) || '—'}
                         </div>
                         <div
                           title={s.email || undefined}
@@ -3222,7 +3232,7 @@ export function LineupArchivio({
                       {row.cognome || '—'} {row.nome || '—'}
                     </div>
                     <div className="text-xs text-zinc-400 font-mono tabular-nums mt-0.5">
-                      CF: {row.cf || '—'} · Tel: {row.telefono || '—'}
+                      CF: {row.cf || '—'} · Tel: {normalizePhoneNumber(row.telefono) || '—'}
                       {row.numeroTessera ? ` · Tessera: ${row.numeroTessera}` : ''}
                       {row.dataRegistrazione ? ` · Valida dal: ${row.dataRegistrazione}` : ''}
                       {row.dataAmmissione && row.dataAmmissione !== row.dataRegistrazione

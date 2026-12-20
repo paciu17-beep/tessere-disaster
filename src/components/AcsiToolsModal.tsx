@@ -22,6 +22,7 @@ import {
   parseAcsiJsonToRows,
   type AcsiSyncMemberData,
 } from '../utils/acsiBridge';
+import { normalizePhoneNumber } from '../utils/validation';
 
 type AcsiModalTab = 'sync' | 'extractor' | 'import';
 
@@ -250,7 +251,7 @@ export function AcsiToolsModal({
         nome: String(parsed.nome || parsed.name || '').trim().toUpperCase(),
         cf: String(parsed.cf || parsed.taxcode || '').trim().toUpperCase(),
         email: String(parsed.email || '').trim().toLowerCase(),
-        telefono: String(parsed.telefono || parsed.phone || parsed.cellulare || '').trim(),
+        telefono: normalizePhoneNumber(String(parsed.telefono || parsed.phone || parsed.cellulare || '')),
         consenso24:
           rawC24 === 'Presto il consenso' || rawC24 === 'Non presto' ? rawC24 : '',
         consenso25:

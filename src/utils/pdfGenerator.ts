@@ -7,6 +7,7 @@ import type { AssociationSettings, Socio } from '../types';
 import { getSocioBirthInfo } from './codiceFiscaleCodec';
 import { getMembershipExpiryInfo } from './membershipExpiry';
 import { isInLibroSoci } from './progressiviSync';
+import { normalizePhoneNumber } from './validation';
 
 function triggerPdfDownload(doc: jsPDF, fileName: string): void {
   if (typeof document !== 'undefined' && typeof URL !== 'undefined') {
@@ -90,7 +91,7 @@ export async function generaSocioPDF(
         ]
       : []),
     `E-mail: ${s.email || '—'}`,
-    `Cellulare: ${s.telefono || '—'}`,
+    `Cellulare: ${normalizePhoneNumber(s.telefono) || '—'}`,
   ];
 
   for (const field of memberFields) {
@@ -279,7 +280,7 @@ export async function generaRicevutaPDF(
     doc.text(`E-mail: ${s.email}`, marginX, y);
     y += 5;
   }
-  doc.text(`Cellulare: ${s.telefono || '—'}`, marginX, y);
+  doc.text(`Cellulare: ${normalizePhoneNumber(s.telefono) || '—'}`, marginX, y);
   y += 9;
 
   doc.setFont('helvetica', 'bold');
@@ -480,7 +481,7 @@ export async function generaLibroSociPDF(
               .filter(Boolean)
               .join(' · ')}`
           : '';
-      const contactLines = [s.telefono || '—', s.email || ''].filter(Boolean);
+      const contactLines = [normalizePhoneNumber(s.telefono) || '—', s.email || ''].filter(Boolean);
       const ammLines = [
         `Amm: ${s.dataAmmissione || s.data_registrazione || '—'}`,
         s.estremiDelibera ? `Del: ${s.estremiDelibera}` : '',

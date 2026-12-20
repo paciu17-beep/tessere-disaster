@@ -55,6 +55,7 @@ import {
   MAX_NAME_LENGTH,
   MAX_PHONE_LENGTH,
   MAX_TESSERA_NUM_LENGTH,
+  normalizePhoneNumber,
   normalizeSocioForm,
   validateCodiceFiscale,
   validateSocioForm,
@@ -119,16 +120,20 @@ function extractItalianLocalPhone(tel: string): string {
   const trimmed = tel.trim();
   if (!trimmed) return '';
   if (hasForeignPhonePrefix(trimmed)) return tel;
-  const withoutPlus39 = tel.replace(/^\s*(?:\+39|0039)\s*/i, '');
-  const acsiPrefixed = withoutPlus39.trim().match(/^39(3\d{8,9})$/);
-  if (acsiPrefixed) return acsiPrefixed[1];
-  return withoutPlus39;
+  const normalized = normalizePhoneNumber(tel);
+  if (normalized.startsWith('+39 ')) {
+    return normalized.slice(4);
+  }
+  return tel.replace(/^\s*(?:\+39|0039)\s*/i, '');
 }
 
 function formatPhoneWithPrefix39(rawInput: string): string {
   const trimmed = rawInput.trim();
   if (!trimmed) return '';
-  if (trimmed.startsWith('+') && !trimmed.startsWith('+39')) {
+  if (
+    (trimmed.startsWith('+') && !trimmed.startsWith('+39')) ||
+    (trimmed.startsWith('00') && !trimmed.startsWith('0039'))
+  ) {
     return rawInput.slice(0, MAX_PHONE_LENGTH);
   }
   const stripped = rawInput
@@ -439,7 +444,7 @@ export function SocioForm({
         nome: editingSocio.nome || '',
         cf: editingSocio.cf || '',
         email: editingSocio.email || '',
-        telefono: editingSocio.telefono || '',
+        telefono: normalizePhoneNumber(editingSocio.telefono || ''),
         consenso24: editingSocio.consenso24 || '',
         consenso25: editingSocio.consenso25 || '',
         autorizzazioneImmagine: editingSocio.autorizzazioneImmagine || '',
@@ -550,7 +555,7 @@ export function SocioForm({
       nome: data.nome ? data.nome.trim().toUpperCase().slice(0, MAX_NAME_LENGTH) : prev.nome,
       cf: cleanCf || prev.cf,
       email: data.email ? data.email.trim().toLowerCase().slice(0, MAX_EMAIL_LENGTH) : prev.email,
-      telefono: data.telefono ? data.telefono.trim().slice(0, MAX_PHONE_LENGTH) : prev.telefono,
+      telefono: data.telefono ? normalizePhoneNumber(data.telefono) : prev.telefono,
       consenso24:
         data.consenso24 === 'Presto il consenso' || data.consenso24 === 'Non presto'
           ? data.consenso24
@@ -1500,7 +1505,13 @@ export function SocioForm({
                         prev.telefono ? { ...prev, telefono: undefined } : prev
                       );
                     }}
-                    placeholder="339 123 4567"
+                    onBlur={() => {
+                      setForm((f) => ({
+                        ...f,
+                        telefono: normalizePhoneNumber(f.telefono),
+                      }));
+                    }}
+                    placeholder="3391234567"
                     className="w-full min-w-0 px-3 py-2.5 bg-transparent text-sm font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
                     required
                   />
@@ -1521,7 +1532,13 @@ export function SocioForm({
                       prev.telefono ? { ...prev, telefono: undefined } : prev
                     );
                   }}
-                  placeholder="+39 339 123 4567"
+                  onBlur={() => {
+                    setForm((f) => ({
+                      ...f,
+                      telefono: normalizePhoneNumber(f.telefono),
+                    }));
+                  }}
+                  placeholder="+39 3391234567"
                   className="w-full px-3.5 py-2.5 bg-[#0e1015] border border-[#2d3240] rounded-lg text-sm font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500 transition-colors"
                   required
                 />

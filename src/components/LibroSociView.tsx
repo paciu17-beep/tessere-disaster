@@ -34,6 +34,7 @@ import {
   isInLibroSoci,
   reorderProgressiviByImmissione,
 } from '../utils/progressiviSync';
+import { normalizePhoneNumber } from '../utils/validation';
 
 interface LibroSociViewProps {
   soci: Socio[];
@@ -667,7 +668,7 @@ export function LibroSociView({
                     )}
 
                     <div className="text-xs text-zinc-400 flex flex-wrap gap-x-2 gap-y-1">
-                      <span className="font-mono text-zinc-300">{s.telefono || '—'}</span>
+                      <span className="font-mono text-zinc-300">{normalizePhoneNumber(s.telefono) || '—'}</span>
                       {s.email && (
                         <>
                           <span>·</span>
@@ -933,7 +934,7 @@ export function LibroSociView({
                         </td>
                         <td className="py-3 px-2.5 align-top min-w-0">
                           <div className="font-mono text-zinc-200 tabular-nums truncate">
-                            {s.telefono || '—'}
+                            {normalizePhoneNumber(s.telefono) || '—'}
                           </div>
                           <div className="text-zinc-400 mt-0.5 truncate" title={s.email || undefined}>
                             {s.email || '—'}

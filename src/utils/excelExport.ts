@@ -3,6 +3,7 @@ import type { Socio } from '../types';
 import { getSocioBirthInfo } from './codiceFiscaleCodec';
 import { getMembershipExpiryInfo } from './membershipExpiry';
 import { isInLibroSoci } from './progressiviSync';
+import { normalizePhoneNumber } from './validation';
 
 export function esportaSociExcel(soci: Socio[]): void {
   const orderedSoci = [...soci].sort((a, b) => {
@@ -35,7 +36,7 @@ export function esportaSociExcel(soci: Socio[]): void {
       'Data di Nascita': birth.dataNascita,
       'Luogo di Nascita': birth.luogoNascita,
       'E-mail': s.email || '',
-      Cellulare: s.telefono,
+      Cellulare: normalizePhoneNumber(s.telefono),
       'Categoria Socio': s.categoriaSocio || 'Ordinario',
       'N. Tessera': s.numeroTessera || '',
       'Data Registrazione': s.data_registrazione,

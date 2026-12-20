@@ -31,6 +31,45 @@ export function isIssuedAcsiCardNumber(value?: string): boolean {
   return ACSI_ISSUED_CARD_REGEX.test((value || '').trim());
 }
 
+export function normalizePhoneNumber(raw?: string): string {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return '';
+
+  // Keep explicit foreign international numbers (e.g. +41..., +44..., 0033...) untouched
+  if (
+    (trimmed.startsWith('+') && !trimmed.startsWith('+39')) ||
+    (trimmed.startsWith('00') && !trimmed.startsWith('0039'))
+  ) {
+    return trimmed.slice(0, MAX_PHONE_LENGTH);
+  }
+
+  const hadPlusOr0039 = /^\s*(?:\+39|0039)\s*/i.test(trimmed);
+  const rest = trimmed.replace(/^\s*(?:\+39|0039)\s*/i, '');
+  let compact = rest.replace(/[\s\-().]/g, '');
+  if (!compact) return '';
+
+  // Keep non-numeric strings untouched so validation can report an invalid phone error
+  if (!/^\d+$/.test(compact)) {
+    return trimmed.slice(0, MAX_PHONE_LENGTH);
+  }
+
+  // Strip country code '39' written without '+' (e.g. ACSI '393335751240' -> '3335751240').
+  // Require 11-12 digits for mobile so 10-digit local '393xxxxxxx' numbers stay intact.
+  if (!hadPlusOr0039) {
+    const mobileMatch = compact.match(/^39(3\d{8,9})$/);
+    if (mobileMatch) {
+      compact = mobileMatch[1];
+    } else {
+      const landlineMatch = compact.match(/^39(0\d{7,10})$/);
+      if (landlineMatch) {
+        compact = landlineMatch[1];
+      }
+    }
+  }
+
+  return `+39 ${compact}`.slice(0, MAX_PHONE_LENGTH);
+}
+
 const CF_OMOCODIA_MAP: Record<string, string> = {
   L: '0',
   M: '1',
@@ -122,7 +161,7 @@ export function normalizeSocioForm(form: SocioFormState): SocioFormState {
     nome: form.nome.trim().toUpperCase().slice(0, MAX_NAME_LENGTH),
     cf: form.cf.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, CF_LENGTH),
     email: form.email.trim().toLowerCase().slice(0, MAX_EMAIL_LENGTH),
-    telefono: form.telefono.trim().slice(0, MAX_PHONE_LENGTH),
+    telefono: normalizePhoneNumber(form.telefono),
     dataAmmissione: form.dataAmmissione.trim().slice(0, MAX_DATE_STR_LENGTH),
     estremiDelibera: form.estremiDelibera.trim().slice(0, MAX_DELIBERA_LENGTH),
     categoriaSocio: form.categoriaSocio.trim().slice(0, MAX_CATEGORY_LENGTH),
@@ -447,7 +486,7 @@ export function parseExcelRows(rawData: Record<string, unknown>[]): ImportedRowP
     ]).trim();
     const telefono = isPlaceholderMissingContact(rawTelefono)
       ? ''
-      : rawTelefono.slice(0, MAX_PHONE_LENGTH);
+      : normalizePhoneNumber(rawTelefono);
 
     const rawProg = findColumnValue(row, [
       'n. progressivo',

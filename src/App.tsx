@@ -14,6 +14,8 @@ import {
 } from 'firebase/firestore';
 import {
   AlertTriangle,
+  ArrowRight,
+  CalendarClock,
   CheckCircle2,
   FileDown,
   Loader2,
@@ -44,7 +46,7 @@ import type { AssociationSettings, Socio } from './types';
 import { getMembershipExpiryInfo } from './utils/membershipExpiry';
 import { generaSocioPDF } from './utils/pdfGenerator';
 
-type ActiveTab = 'form' | 'archivio' | 'libroSoci';
+type ActiveTab = 'form' | 'archivio' | 'libroSoci' | 'scadenze';
 
 const INITIAL_ADMIN_LIMIT = 50;
 const ADMIN_LOAD_STEP = 50;
@@ -180,6 +182,7 @@ export default function App() {
   } | null>(null);
   const [submittedReceipt, setSubmittedReceipt] = useState<Socio | null>(null);
   const [expiryBannerDismissed, setExpiryBannerDismissed] = useState(false);
+  const [adminExpiryBannerDismissed, setAdminExpiryBannerDismissed] = useState(false);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
 
   const admin = isUserAdmin(user);
@@ -207,10 +210,55 @@ export default function App() {
     ({ expiry }) => expiry.status === 'expired'
   );
 
+  const expiringAdminCards = useMemo(() => {
+    if (!user || !admin) return [];
+    return soci
+      .filter(
+        (socio) =>
+          !socio.dataCessazione?.trim() && !socio.causaCessazione?.trim()
+      )
+      .map((socio) => ({
+        socio,
+        expiry: getMembershipExpiryInfo(socio),
+      }))
+      .filter(
+        ({ expiry }) =>
+          expiry.status === 'expired' ||
+          expiry.status === 'warning_10d' ||
+          expiry.status === 'expiring_30d'
+      )
+      .sort(
+        (a, b) =>
+          (a.expiry.daysRemaining ?? 9999) - (b.expiry.daysRemaining ?? 9999)
+      );
+  }, [user, admin, soci]);
+
+  const adminExpiredCount = useMemo(
+    () =>
+      expiringAdminCards.filter(({ expiry }) => expiry.status === 'expired')
+        .length,
+    [expiringAdminCards]
+  );
+
+  const adminWithin10DaysCount = useMemo(
+    () =>
+      expiringAdminCards.filter(({ expiry }) => expiry.status === 'warning_10d')
+        .length,
+    [expiringAdminCards]
+  );
+
+  const adminWithin30DaysCount = useMemo(
+    () =>
+      expiringAdminCards.filter(({ expiry }) => expiry.status === 'expiring_30d')
+        .length,
+    [expiringAdminCards]
+  );
+
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       setExpiryBannerDismissed(false);
+      setAdminExpiryBannerDismissed(false);
       if (firebaseUser) {
         setAuthError(null);
         setAuthModalOpen(false);
@@ -707,9 +755,9 @@ export default function App() {
             aria-label="Navigazione principale"
             className={`${
               user && !sharedAccess
-                ? 'flex basis-full order-3 pt-2.5 border-t border-[#222631]'
+                ? 'flex flex-wrap basis-full order-3 pt-2.5 border-t border-[#222631]'
                 : 'hidden'
-            } sm:flex sm:basis-auto sm:order-none sm:pt-0 sm:border-t-0 items-center gap-1.5 sm:gap-2.5 text-xs sm:text-sm font-medium min-w-0`}
+            } sm:flex sm:flex-nowrap sm:basis-auto sm:order-none sm:pt-0 sm:border-t-0 items-center gap-1 sm:gap-2 text-xs sm:text-sm font-medium min-w-0`}
           >
             {user && !admin && !sharedAccess ? (
               <>
@@ -780,6 +828,31 @@ export default function App() {
                     Libro Soci
                   </button>
                 )}
+                {user && admin && (
+                  <button
+                    type="button"
+                    aria-current={activeTab === 'scadenze' ? 'page' : undefined}
+                    onClick={() => handleSwitchTab('scadenze')}
+                    className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      activeTab === 'scadenze'
+                        ? 'bg-amber-500/15 border-amber-400/60 text-amber-300 font-semibold'
+                        : 'border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'
+                    }`}
+                  >
+                    <span>Scadenze</span>
+                    {expiringAdminCards.length > 0 && (
+                      <span
+                        className={`text-[11px] font-semibold tabular-nums ${
+                          adminExpiredCount > 0
+                            ? 'text-red-400'
+                            : 'text-amber-400'
+                        }`}
+                      >
+                        ({expiringAdminCards.length})
+                      </span>
+                    )}
+                  </button>
+                )}
               </>
             )}
           </nav>
@@ -836,6 +909,66 @@ export default function App() {
             </button>
           </div>
         )}
+
+        {user &&
+          admin &&
+          activeTab !== 'scadenze' &&
+          expiringAdminCards.length > 0 &&
+          !adminExpiryBannerDismissed && (
+            <section
+              role="status"
+              aria-live="polite"
+              className={`bg-[#171a21] border rounded-xl px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                adminExpiredCount > 0
+                  ? 'border-red-500/40'
+                  : 'border-amber-500/40'
+              }`}
+            >
+              <div className="flex items-start gap-3 min-w-0">
+                <CalendarClock
+                  className={`w-5 h-5 shrink-0 mt-0.5 ${
+                    adminExpiredCount > 0 ? 'text-red-400' : 'text-amber-400'
+                  }`}
+                />
+                <div className="min-w-0 space-y-0.5">
+                  <p
+                    className={`text-sm font-semibold ${
+                      adminExpiredCount > 0 ? 'text-red-300' : 'text-amber-300'
+                    }`}
+                  >
+                    {expiringAdminCards.length === 1
+                      ? 'C’è 1 tessera scaduta o in scadenza'
+                      : `Ci sono ${expiringAdminCards.length} tessere scadute o in scadenza`}
+                  </p>
+                  <p className="text-xs text-zinc-400 tabular-nums">
+                    {adminExpiredCount}{' '}
+                    {adminExpiredCount === 1 ? 'scaduta' : 'scadute'} ·{' '}
+                    {adminWithin10DaysCount} entro 10 gg ·{' '}
+                    {adminWithin30DaysCount} entro 30 gg
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleSwitchTab('scadenze')}
+                  className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <span>Apri tessere in scadenza</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAdminExpiryBannerDismissed(true)}
+                  aria-label="Chiudi notifica scadenze"
+                  className="p-2 text-zinc-400 hover:text-white rounded-lg cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </section>
+          )}
 
         {user &&
           !admin &&
@@ -1127,6 +1260,7 @@ export default function App() {
           />
         ) : user ? (
           <LineupArchivio
+            viewMode={admin && activeTab === 'scadenze' ? 'expiring' : 'all'}
             user={user}
             isAdmin={admin}
             associationSettings={associationSettings}
@@ -1144,6 +1278,7 @@ export default function App() {
             error={sociError}
             onEditSocio={handleEditSocio}
             onGoToForm={() => goToCleanForm()}
+            onBackToLineup={() => handleSwitchTab('archivio')}
             onLoadMore={() =>
               setLoadedLimit((prev) => {
                 const next = prev === null ? null : prev + ADMIN_LOAD_STEP;

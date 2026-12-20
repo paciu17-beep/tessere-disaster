@@ -12,6 +12,7 @@ import * as XLSX from 'xlsx';
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   ArrowUpDown,
   BookOpen,
@@ -87,6 +88,7 @@ const AdminQrPdfModal = lazy(() =>
 );
 
 interface LineupArchivioProps {
+  viewMode?: 'all' | 'expiring';
   user: User;
   isAdmin: boolean;
   associationSettings: AssociationSettings;
@@ -97,6 +99,7 @@ interface LineupArchivioProps {
   error: string | null;
   onEditSocio: (socio: Socio) => void;
   onGoToForm: () => void;
+  onBackToLineup?: () => void;
   onLoadMore: () => void;
   onLoadAll: () => void;
   onExportAll: () => Promise<Socio[]>;
@@ -130,6 +133,7 @@ function needsNumericDraftToBozzaMigration(s: Socio): boolean {
 }
 
 export function LineupArchivio({
+  viewMode = 'all',
   user,
   isAdmin,
   associationSettings,
@@ -140,6 +144,7 @@ export function LineupArchivio({
   error,
   onEditSocio,
   onGoToForm,
+  onBackToLineup,
   onLoadMore,
   onLoadAll,
   onExportAll,
@@ -152,7 +157,10 @@ export function LineupArchivio({
     'all' | 'libro' | 'active' | 'todo' | 'bozza' | 'expiring' | 'ceased'
   >('all');
   const [sortMode, setSortMode] = useState<SocioSortMode>('default');
-  const [showAllExpiring, setShowAllExpiring] = useState(false);
+  const [expiringFilter, setExpiringFilter] = useState<
+    'all' | 'expired' | 'warning_10d' | 'expiring_30d'
+  >('all');
+  const [expiringSearch, setExpiringSearch] = useState('');
   const [showLibroSociRules, setShowLibroSociRules] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [cfLookupResults, setCfLookupResults] = useState<Socio[]>([]);
@@ -1012,6 +1020,18 @@ export function LineupArchivio({
     [expiringSectionItems]
   );
 
+  const filteredExpiringItems = useMemo(() => {
+    const q = expiringSearch.trim().toLowerCase();
+    return expiringSectionItems.filter(({ socio, expiry }) => {
+      if (expiringFilter !== 'all' && expiry.status !== expiringFilter) {
+        return false;
+      }
+      if (!q) return true;
+      const hay = `${socio.cognome || ''} ${socio.nome || ''} ${socio.cf || ''} ${normalizePhoneNumber(socio.telefono)} ${socio.telefono || ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [expiringSectionItems, expiringFilter, expiringSearch]);
+
   const activeCount = useMemo(
     () => soci.filter((s) => !isSocioCessato(s)).length,
     [soci]
@@ -1426,8 +1446,260 @@ export function LineupArchivio({
     ? importPreview.length - validImportCount
     : 0;
 
+  const isExpiringPage = isAdmin && viewMode === 'expiring';
+
   return (
     <div className="space-y-6">
+      {isExpiringPage ? (
+        <div className="space-y-5">
+          {/* Dedicated Expiring Cards Header */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2.5">
+                <CalendarClock className="w-6 h-6 text-amber-400 shrink-0" />
+                <h1 className="text-2xl font-semibold text-zinc-100">
+                  Tessere in scadenza
+                </h1>
+              </div>
+              <p className="text-sm text-zinc-400">
+                Validità 365 giorni · monitoraggio entro 30 giorni e avviso ai soci 10 giorni prima
+              </p>
+            </div>
+            {onBackToLineup && (
+              <button
+                type="button"
+                onClick={onBackToLineup}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 bg-[#171a21] hover:bg-zinc-800 border border-[#272b36] text-zinc-200 text-xs sm:text-sm font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap self-start sm:self-auto"
+              >
+                <ArrowLeft className="w-4 h-4 text-zinc-400" />
+                Torna a Lineup
+              </button>
+            )}
+          </div>
+
+          {error && (
+            <div
+              role="alert"
+              className="bg-red-500/10 border border-red-500/30 text-red-300 text-sm rounded-lg px-4 py-3"
+            >
+              {error}
+            </div>
+          )}
+
+          {/* Filter & Search Bar */}
+          <div className="bg-[#171a21] border border-[#272b36] rounded-xl p-4 space-y-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={expiringSearch}
+                  onChange={(e) => setExpiringSearch(e.target.value)}
+                  placeholder="Cerca tra le tessere in scadenza per nome, CF o cellulare..."
+                  className="w-full pl-10 pr-4 py-2 bg-[#0e1015] border border-[#2d3240] rounded-lg text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500 transition-colors"
+                />
+              </div>
+
+              <div
+                role="tablist"
+                aria-label="Filtra scadenze"
+                className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#0e1015] border border-[#2d3240] rounded-lg shrink-0"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={expiringFilter === 'all'}
+                  onClick={() => setExpiringFilter('all')}
+                  className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                    expiringFilter === 'all'
+                      ? 'bg-amber-500 text-zinc-950 font-semibold shadow-sm'
+                      : 'text-zinc-400 hover:text-zinc-200 font-medium'
+                  }`}
+                >
+                  Tutte ({expiringSectionItems.length})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={expiringFilter === 'expired'}
+                  onClick={() => setExpiringFilter('expired')}
+                  className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                    expiringFilter === 'expired'
+                      ? 'bg-red-500/25 text-red-200 border border-red-400/60 font-semibold'
+                      : 'text-zinc-400 hover:text-zinc-200 font-medium'
+                  }`}
+                >
+                  Scadute ({expiredCount})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={expiringFilter === 'warning_10d'}
+                  onClick={() => setExpiringFilter('warning_10d')}
+                  className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                    expiringFilter === 'warning_10d'
+                      ? 'bg-amber-500/25 text-amber-200 border border-amber-400/60 font-semibold'
+                      : 'text-zinc-400 hover:text-zinc-200 font-medium'
+                  }`}
+                >
+                  Entro 10 gg ({within10DaysCount})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={expiringFilter === 'expiring_30d'}
+                  onClick={() => setExpiringFilter('expiring_30d')}
+                  className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                    expiringFilter === 'expiring_30d'
+                      ? 'bg-zinc-700 text-zinc-100 font-semibold'
+                      : 'text-zinc-400 hover:text-zinc-200 font-medium'
+                  }`}
+                >
+                  Entro 30 gg ({within30DaysCount})
+                </button>
+              </div>
+            </div>
+
+            {hasMoreOnServer && (
+              <div className="pt-2 border-t border-[#272b36] flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+                <span className="tabular-nums">
+                  Controllo scadenze sui {soci.length} soci caricati (su {totalCount} in archivio). Carica tutti i soci per includere anche le iscrizioni meno recenti.
+                </span>
+                <button
+                  type="button"
+                  onClick={onLoadAll}
+                  className="text-amber-400 hover:text-amber-300 font-medium underline underline-offset-4 cursor-pointer whitespace-nowrap"
+                >
+                  Carica tutti i {totalCount} soci
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Dedicated List */}
+          <section
+            aria-label="Elenco tessere in scadenza"
+            className="bg-[#171a21] border border-[#272b36] rounded-xl overflow-hidden"
+          >
+            {loading ? (
+              <div className="px-5 py-8 text-sm text-zinc-400 text-center">
+                Verifica scadenze in corso...
+              </div>
+            ) : filteredExpiringItems.length === 0 ? (
+              <div className="px-6 py-12 text-center space-y-2.5">
+                <CheckCircle2 className="w-8 h-8 text-emerald-400 mx-auto" />
+                <p className="text-sm font-medium text-zinc-100">
+                  {expiringSectionItems.length === 0
+                    ? 'Nessuna tessera scaduta o in scadenza nei prossimi 30 giorni.'
+                    : 'Nessuna tessera corrisponde ai filtri selezionati.'}
+                </p>
+                {expiringSectionItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExpiringFilter('all');
+                      setExpiringSearch('');
+                    }}
+                    className="text-xs font-medium text-amber-400 hover:text-amber-300 underline underline-offset-4 cursor-pointer"
+                  >
+                    Mostra tutte le scadenze
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="divide-y divide-[#272b36]">
+                {filteredExpiringItems.map(({ socio, expiry }) => {
+                  const isExpired = expiry.status === 'expired';
+                  const isUrgent10d = expiry.status === 'warning_10d';
+                  return (
+                    <div
+                      key={socio.id}
+                      className="px-4 sm:px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3.5"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm">
+                          <span className="font-semibold text-zinc-100">
+                            {socio.cognome} {socio.nome}
+                          </span>
+                          <span className="text-zinc-600" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="font-mono text-xs text-zinc-300 tabular-nums">
+                            {socio.cf}
+                          </span>
+                          <span className="text-zinc-600" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="font-mono text-xs text-zinc-300 tabular-nums">
+                            {normalizePhoneNumber(socio.telefono) || '—'}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs tabular-nums">
+                          <span
+                            className={`inline-flex items-center gap-1 font-semibold ${
+                              isExpired
+                                ? 'text-red-400'
+                                : isUrgent10d
+                                ? 'text-amber-400'
+                                : 'text-zinc-200'
+                            }`}
+                          >
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            {expiry.shortLabel}
+                          </span>
+                          <span className="text-zinc-600" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="text-zinc-300 font-mono">
+                            Scade il {expiry.expiryFormatted}
+                          </span>
+                          <span className="text-zinc-600" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="text-zinc-500 font-mono">
+                            Registrata {expiry.registeredFormatted}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRenewError(null);
+                            setRenewModalSocio(socio);
+                          }}
+                          className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          Rinnova 365 gg
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openRicevutaModal(socio)}
+                          className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-[#2d3240] text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <Receipt className="w-3.5 h-3.5 text-amber-400" />
+                          Ricevuta
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onEditSocio(socio)}
+                          className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-[#2d3240] text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <Pencil className="w-3.5 h-3.5 text-zinc-400" />
+                          Modifica
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      ) : (
+        <>
       {/* Header & Actions */}
       <div
         className={`flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
@@ -1707,196 +1979,7 @@ export function LineupArchivio({
         </div>
       )}
 
-      {/* Admin Expiring Memberships Section */}
-      {isAdmin && (
-        <section
-          aria-labelledby="expiring-section-title"
-          className="bg-[#171a21] border border-[#272b36] rounded-xl overflow-hidden"
-        >
-          <div className="px-4 sm:px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
-            <div className="flex items-start gap-3">
-              <CalendarClock className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
-              <div>
-                <h2
-                  id="expiring-section-title"
-                  className="text-base font-semibold text-zinc-100"
-                >
-                  Tessere in scadenza e da rinnovare
-                </h2>
-                <p className="text-xs text-zinc-400 mt-0.5">
-                  Validità 365 giorni · monitoraggio scadenze entro 30 giorni e avviso ai soci 10 giorni prima
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
-              <span
-                className={
-                  expiredCount > 0
-                    ? 'text-red-400 font-semibold'
-                    : 'text-zinc-400'
-                }
-              >
-                {expiredCount} {expiredCount === 1 ? 'scaduta' : 'scadute'}
-              </span>
-              <span className="text-zinc-600" aria-hidden="true">
-                ·
-              </span>
-              <span
-                className={
-                  within10DaysCount > 0
-                    ? 'text-amber-400 font-semibold'
-                    : 'text-zinc-400'
-                }
-              >
-                {within10DaysCount} entro 10 gg
-              </span>
-              <span className="text-zinc-600" aria-hidden="true">
-                ·
-              </span>
-              <span
-                className={
-                  within30DaysCount > 0
-                    ? 'text-zinc-200 font-medium'
-                    : 'text-zinc-500'
-                }
-              >
-                {within30DaysCount} entro 30 gg
-              </span>
-            </div>
-          </div>
-
-          {hasMoreOnServer && (
-            <div className="border-t border-[#272b36] bg-[#13161c] px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
-              <span className="tabular-nums">
-                Controllo scadenze sui {soci.length} soci caricati (su {totalCount} in archivio). Carica tutti i soci per includere anche le iscrizioni meno recenti.
-              </span>
-              <button
-                type="button"
-                onClick={onLoadAll}
-                className="text-amber-400 hover:text-amber-300 font-medium underline underline-offset-4 cursor-pointer whitespace-nowrap"
-              >
-                Carica tutti i {totalCount} soci
-              </button>
-            </div>
-          )}
-
-          <div className="border-t border-[#272b36]">
-            {loading ? (
-              <div className="px-4 sm:px-5 py-4 text-xs text-zinc-400">
-                Verifica scadenze in corso...
-              </div>
-            ) : expiringSectionItems.length === 0 ? (
-              <div className="px-4 sm:px-5 py-3.5 flex items-center gap-2.5 text-xs sm:text-sm text-emerald-400">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>
-                  Nessuna tessera scaduta o in scadenza nei prossimi 30 giorni.
-                </span>
-              </div>
-            ) : (
-              <>
-                <div className="divide-y divide-[#272b36]">
-                  {(showAllExpiring
-                    ? expiringSectionItems
-                    : expiringSectionItems.slice(0, 6)
-                  ).map(({ socio, expiry }) => {
-                    const isExpired = expiry.status === 'expired';
-                    const isUrgent10d = expiry.status === 'warning_10d';
-                    return (
-                      <div
-                        key={socio.id}
-                        className="px-4 sm:px-5 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
-                      >
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm">
-                            <span className="font-medium text-zinc-100">
-                              {socio.cognome} {socio.nome}
-                            </span>
-                            <span className="text-zinc-600" aria-hidden="true">
-                              ·
-                            </span>
-                            <span className="font-mono text-xs text-zinc-300 tabular-nums">
-                              {socio.cf}
-                            </span>
-                            <span className="text-zinc-600" aria-hidden="true">
-                              ·
-                            </span>
-                            <span className="font-mono text-xs text-zinc-400 tabular-nums">
-                              {normalizePhoneNumber(socio.telefono) || '—'}
-                            </span>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs tabular-nums">
-                            <span
-                              className={`inline-flex items-center gap-1 font-semibold ${
-                                isExpired
-                                  ? 'text-red-400'
-                                  : isUrgent10d
-                                  ? 'text-amber-400'
-                                  : 'text-zinc-200'
-                              }`}
-                            >
-                              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                              {expiry.shortLabel}
-                            </span>
-                            <span className="text-zinc-600" aria-hidden="true">
-                              ·
-                            </span>
-                            <span className="text-zinc-300 font-mono">
-                              Scade il {expiry.expiryFormatted}
-                            </span>
-                            <span className="text-zinc-600" aria-hidden="true">
-                              ·
-                            </span>
-                            <span className="text-zinc-500 font-mono">
-                              Registrata {expiry.registeredFormatted}
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-2 sm:flex sm:items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRenewError(null);
-                              setRenewModalSocio(socio);
-                            }}
-                            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap"
-                          >
-                            <RefreshCw className="w-3.5 h-3.5" />
-                            Rinnova 365 gg
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openRicevutaModal(socio)}
-                            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border border-[#2d3240] text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap"
-                          >
-                            <Receipt className="w-3.5 h-3.5 text-amber-400" />
-                            Ricevuta
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {expiringSectionItems.length > 6 && (
-                  <div className="border-t border-[#272b36] bg-[#13161c] px-4 sm:px-5 py-2.5 flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => setShowAllExpiring((v) => !v)}
-                      className="text-xs font-medium text-amber-400 hover:text-amber-300 cursor-pointer"
-                    >
-                      {showAllExpiring
-                        ? 'Mostra solo le prime 6'
-                        : `Mostra tutte le ${expiringSectionItems.length} in scadenza`}
-                    </button>
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        </section>
-      )}
+      {/* Expiring memberships are now shown in the dedicated Scadenze tab */}
 
       {/* Search & Batch Bar (shown for admins or members with multiple cards) */}
       {(isAdmin || soci.length > 1) && (
@@ -3144,6 +3227,8 @@ export function LineupArchivio({
           </>
         )}
       </div>
+      )}
+        </>
       )}
 
       {/* Inline Delete Confirmation Modal */}

@@ -74,6 +74,9 @@ import {
   reorderProgressiviByImmissione,
 } from '../utils/progressiviSync';
 import {
+  DEFAULT_ACSI_ASSICURAZIONE,
+  DEFAULT_ACSI_DISCIPLINE_ACSI,
+  DEFAULT_ACSI_QUALIFICA,
   isIssuedAcsiCardNumber,
   isNumericDraftCardNumber,
   normalizePhoneNumber,
@@ -81,6 +84,7 @@ import {
 } from '../utils/validation';
 import { AcsiToolsModal } from './AcsiToolsModal';
 import { CfBarcode } from './CfBarcode';
+import { PageJumpInput } from './PageJumpInput';
 import { TesseraSocioCard } from './TesseraSocioCard';
 
 const AdminQrPdfModal = lazy(() =>
@@ -93,6 +97,9 @@ interface LineupArchivioProps {
   isAdmin: boolean;
   associationSettings: AssociationSettings;
   soci: Socio[];
+  loadedCount?: number;
+  expiringScanComplete?: boolean;
+  expiringScanning?: boolean;
   totalCount: number;
   hasMoreOnServer: boolean;
   loading: boolean;
@@ -105,6 +112,8 @@ interface LineupArchivioProps {
   onExportAll: () => Promise<Socio[]>;
   onLookupCf: (cf: string) => Promise<Socio[]>;
   onRefreshCount: () => Promise<void>;
+  onRefreshExpiring?: () => void;
+  onExpiringItemChanged?: (id: string, updated: Socio | null) => void;
   onNotify: (message: string) => void;
 }
 
@@ -138,6 +147,9 @@ export function LineupArchivio({
   isAdmin,
   associationSettings,
   soci,
+  loadedCount,
+  expiringScanComplete = false,
+  expiringScanning = false,
   totalCount,
   hasMoreOnServer,
   loading,
@@ -150,6 +162,8 @@ export function LineupArchivio({
   onExportAll,
   onLookupCf,
   onRefreshCount,
+  onRefreshExpiring,
+  onExpiringItemChanged,
   onNotify,
 }: LineupArchivioProps) {
   const [searchQuery, setSearchQuery] = useState('');
@@ -264,6 +278,11 @@ export function LineupArchivio({
             : item
         )
       );
+      onExpiringItemChanged?.(cessazioneSocio.id, {
+        ...cessazioneSocio,
+        dataCessazione: dataCess,
+        causaCessazione: causaCess,
+      });
       const fullName = `${cessazioneSocio.cognome} ${cessazioneSocio.nome}`;
       setCessazioneSocio(null);
       onNotify(
@@ -304,6 +323,11 @@ export function LineupArchivio({
             : item
         )
       );
+      onExpiringItemChanged?.(cessazioneSocio.id, {
+        ...cessazioneSocio,
+        dataCessazione: '',
+        causaCessazione: '',
+      });
       const fullName = `${cessazioneSocio.cognome} ${cessazioneSocio.nome}`;
       setCessazioneSocio(null);
       onNotify(`Socio ${fullName} ripristinato come attivo nel Libro Soci.`);
@@ -327,6 +351,17 @@ export function LineupArchivio({
       dataNascita: birth.dataNascita || '',
       luogoNascita: birth.luogoNascita || '',
       sesso: birth.sesso || '',
+      senzaCfItaliano: Boolean(s.senzaCfItaliano),
+      tipoTesseraAcsi: s.tipoTesseraAcsi || '',
+      personaConDisabilita: Boolean(s.personaConDisabilita),
+      dataCertificatoMedico: s.dataCertificatoMedico || '',
+      qualificaAcsi: s.qualificaAcsi || DEFAULT_ACSI_QUALIFICA,
+      disciplineAcsi:
+        Array.isArray(s.disciplineAcsi) && s.disciplineAcsi.length > 0
+          ? s.disciplineAcsi
+          : [...DEFAULT_ACSI_DISCIPLINE_ACSI],
+      disciplineConi: Array.isArray(s.disciplineConi) ? s.disciplineConi : [],
+      assicurazioneAcsi: s.assicurazioneAcsi || DEFAULT_ACSI_ASSICURAZIONE,
       consenso24: s.consenso24 || '',
       consenso25: s.consenso25 || '',
       autorizzazioneImmagine: s.autorizzazioneImmagine || '',
@@ -914,6 +949,7 @@ export function LineupArchivio({
           item.id === renewModalSocio.id ? renewedSocio : item
         )
       );
+      onExpiringItemChanged?.(renewModalSocio.id, renewedSocio);
 
       const fullName = `${renewModalSocio.cognome} ${renewModalSocio.nome}`;
       setRenewModalSocio(null);
@@ -1215,6 +1251,9 @@ export function LineupArchivio({
         }
       }
       const deletedCount = selectedIds.length;
+      for (const id of selectedIds) {
+        onExpiringItemChanged?.(id, null);
+      }
       setSelectedIds([]);
       setConfirmDeleteOpen(false);
       void onRefreshCount();
@@ -1562,16 +1601,42 @@ export function LineupArchivio({
 
             {hasMoreOnServer && (
               <div className="pt-2 border-t border-[#272b36] flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
-                <span className="tabular-nums">
-                  Controllo scadenze sui {soci.length} soci caricati (su {totalCount} in archivio). Carica tutti i soci per includere anche le iscrizioni meno recenti.
+                <span className="tabular-nums inline-flex items-center gap-1.5">
+                  {expiringScanning ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
+                      Controllo scadenze in corso su tutti i {totalCount} soci in archivio...
+                    </>
+                  ) : expiringScanComplete ? (
+                    <>
+                      Controllo scadenze eseguito su tutti i {totalCount} soci in archivio (nel Lineup restano caricati i {loadedCount ?? soci.length} più recenti).
+                    </>
+                  ) : (
+                    <>
+                      Controllo scadenze sui {loadedCount ?? soci.length} soci caricati (su {totalCount} in archivio).
+                    </>
+                  )}
                 </span>
-                <button
-                  type="button"
-                  onClick={onLoadAll}
-                  className="text-amber-400 hover:text-amber-300 font-medium underline underline-offset-4 cursor-pointer whitespace-nowrap"
-                >
-                  Carica tutti i {totalCount} soci
-                </button>
+                <div className="flex flex-wrap items-center gap-3">
+                  {onRefreshExpiring && (
+                    <button
+                      type="button"
+                      disabled={expiringScanning}
+                      onClick={onRefreshExpiring}
+                      className="inline-flex items-center gap-1 text-zinc-300 hover:text-white font-medium underline underline-offset-4 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${expiringScanning ? 'animate-spin' : ''}`} />
+                      Aggiorna scadenze
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onLoadAll}
+                    className="text-amber-400 hover:text-amber-300 font-medium underline underline-offset-4 cursor-pointer whitespace-nowrap"
+                  >
+                    Carica tutti nel Lineup ({totalCount})
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -1710,21 +1775,32 @@ export function LineupArchivio({
           <h1 className="text-2xl font-semibold text-zinc-100">
             {isAdmin ? 'Libro Soci APS · Lineup' : 'Le Mie Tessere'}
           </h1>
-          <p className="text-sm text-zinc-400 tabular-nums mt-0.5">
+          <div className="text-sm text-zinc-400 tabular-nums mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1.5">
             {isAdmin ? (
               <>
-                {totalCount} {totalCount === 1 ? 'tesserato registrato' : 'tesserati registrati'}
-                {ceasedCount > 0 ? ` · ${ceasedCount} cessati in storico` : ''}
-                {hasMoreOnServer ? ` · ${soci.length} caricati` : ''}
-                {searchQuery.trim() ? ` · ${filteredSoci.length} risultati` : ''}
+                <span>
+                  {totalCount} {totalCount === 1 ? 'tesserato registrato' : 'tesserati registrati'}
+                  {ceasedCount > 0 ? ` · ${ceasedCount} cessati in storico` : ''}
+                  {hasMoreOnServer ? ` · ${soci.length} caricati` : ''}
+                  {searchQuery.trim() ? ` · ${filteredSoci.length} risultati` : ''}
+                </span>
+                {hasMoreOnServer && (
+                  <button
+                    type="button"
+                    onClick={onLoadAll}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-semibold rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Carica tutti ({totalCount})
+                  </button>
+                )}
               </>
             ) : (
-              <>
+              <span>
                 {totalCount} {totalCount === 1 ? 'tessera registrata' : 'tessere registrate'}
                 {searchQuery.trim() ? ` · ${filteredSoci.length} risultati` : ''}
-              </>
+              </span>
             )}
-          </p>
+          </div>
         </div>
 
         {isAdmin && (
@@ -1983,9 +2059,10 @@ export function LineupArchivio({
 
       {/* Search & Batch Bar (shown for admins or members with multiple cards) */}
       {(isAdmin || soci.length > 1) && (
-      <div className="bg-[#171a21] border border-[#272b36] rounded-xl p-4 space-y-3">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="relative flex-1">
+      <div className="bg-[#171a21] border border-[#272b36] rounded-xl p-4 space-y-3 min-w-0">
+        {/* Row 1: Search & Sort */}
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3 min-w-0">
+          <div className="relative flex-1 min-w-0">
             <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
@@ -1996,156 +2073,168 @@ export function LineupArchivio({
                   ? 'Cerca per cognome, nome, CF, email, n. tessera o progressivo...'
                   : 'Cerca tra le tue tessere per nome o Codice Fiscale...'
               }
-              className="w-full pl-10 pr-4 py-2 bg-[#0e1015] border border-[#2d3240] rounded-lg text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500 transition-colors"
+              className="w-full min-w-0 pl-10 pr-4 py-2 bg-[#0e1015] border border-[#2d3240] rounded-lg text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500 transition-colors"
             />
           </div>
 
-          <div className="flex flex-wrap items-center justify-between lg:justify-end gap-2.5 shrink-0">
-            {isAdmin && (
-              <div
-                role="tablist"
-                aria-label="Filtra stato Libro Soci"
-                className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#0e1015] border border-[#2d3240] rounded-lg"
+          {isAdmin && (
+            <div className="inline-flex items-center gap-1.5 shrink-0">
+              <label
+                htmlFor="lineup-sort-select"
+                className="text-xs text-zinc-400 whitespace-nowrap"
               >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={statusFilter === 'all'}
-                  onClick={() => setStatusFilter('all')}
-                  className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
-                    statusFilter === 'all'
-                      ? 'bg-amber-500 text-zinc-950 font-semibold shadow-sm'
-                      : 'text-zinc-400 hover:text-zinc-200 font-medium'
-                  }`}
-                >
-                  Tutte ({soci.length})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={statusFilter === 'libro'}
-                  onClick={() => setStatusFilter('libro')}
-                  className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
-                    statusFilter === 'libro'
-                      ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/60 font-semibold'
-                      : 'text-zinc-400 hover:text-zinc-200 font-medium'
-                  }`}
-                >
-                  Libro Soci ({libroSociCount})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={statusFilter === 'active'}
-                  onClick={() => setStatusFilter('active')}
-                  className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
-                    statusFilter === 'active'
-                      ? 'bg-amber-500 text-zinc-950 font-semibold shadow-sm'
-                      : 'text-zinc-400 hover:text-zinc-200 font-medium'
-                  }`}
-                >
-                  Attivi ({activeCount})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={statusFilter === 'todo'}
-                  onClick={() => setStatusFilter('todo')}
-                  className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
-                    statusFilter === 'todo'
-                      ? 'bg-amber-500 text-zinc-950 font-semibold shadow-sm'
-                      : 'text-zinc-400 hover:text-zinc-200 font-medium'
-                  }`}
-                >
-                  Da fare ({todoTesseraCount})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={statusFilter === 'bozza'}
-                  onClick={() => setStatusFilter('bozza')}
-                  className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
-                    statusFilter === 'bozza'
-                      ? 'bg-amber-500/25 text-amber-200 border border-amber-400/60 font-semibold'
-                      : 'text-zinc-400 hover:text-zinc-200 font-medium'
-                  }`}
-                >
-                  In bozza ({bozzaCount})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={statusFilter === 'expiring'}
-                  onClick={() => setStatusFilter('expiring')}
-                  className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
-                    statusFilter === 'expiring'
-                      ? 'bg-amber-500 text-zinc-950 font-semibold shadow-sm'
-                      : 'text-zinc-400 hover:text-zinc-200 font-medium'
-                  }`}
-                >
-                  In scadenza ({expiringSectionItems.length})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={statusFilter === 'ceased'}
-                  onClick={() => setStatusFilter('ceased')}
-                  className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
-                    statusFilter === 'ceased'
-                      ? 'bg-rose-500/25 text-rose-200 border border-rose-400/60 font-semibold'
-                      : 'text-zinc-400 hover:text-zinc-200 font-medium'
-                  }`}
-                >
-                  Cessati ({ceasedCount})
-                </button>
-              </div>
-            )}
-
-            {isAdmin && (
-              <div className="inline-flex items-center gap-1.5">
-                <label
-                  htmlFor="lineup-sort-select"
-                  className="text-xs text-zinc-400 whitespace-nowrap"
-                >
-                  Ordina:
-                </label>
-                <select
-                  id="lineup-sort-select"
-                  aria-label="Ordina nominativi nella cartella selezionata"
-                  value={sortMode}
-                  onChange={(e) => setSortMode(e.target.value as SocioSortMode)}
-                  className={`px-2.5 py-2 bg-[#0e1015] border rounded-lg text-xs focus:outline-none focus:border-amber-500 cursor-pointer ${
-                    sortMode !== 'default'
-                      ? 'border-amber-500/70 text-amber-200 font-medium'
-                      : 'border-[#2d3240] text-zinc-200'
-                  }`}
-                >
-                  {LINEUP_SORT_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            {isAdmin && selectedIds.length > 0 && (
-              <div className="flex items-center gap-3 shrink-0">
-                <span className="text-xs text-zinc-400 tabular-nums">
-                  {selectedIds.length} selezionati
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setConfirmDeleteOpen(true)}
-                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 bg-red-600 hover:bg-red-500 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Elimina selezionati
-                </button>
-              </div>
-            )}
-          </div>
+                Ordina:
+              </label>
+              <select
+                id="lineup-sort-select"
+                aria-label="Ordina nominativi nella cartella selezionata"
+                value={sortMode}
+                onChange={(e) => setSortMode(e.target.value as SocioSortMode)}
+                className={`min-w-0 max-w-full px-2.5 py-2 bg-[#0e1015] border rounded-lg text-xs focus:outline-none focus:border-amber-500 cursor-pointer ${
+                  sortMode !== 'default'
+                    ? 'border-amber-500/70 text-amber-200 font-medium'
+                    : 'border-[#2d3240] text-zinc-200'
+                }`}
+              >
+                {LINEUP_SORT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
+
+        {/* Row 2: Filter tabs (wrap cleanly inside card bounds) */}
+        {isAdmin && (
+          <div className="min-w-0">
+            <div
+              role="tablist"
+              aria-label="Filtra stato Libro Soci"
+              className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#0e1015] border border-[#2d3240] rounded-lg max-w-full"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={statusFilter === 'all'}
+                onClick={() => setStatusFilter('all')}
+                className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                  statusFilter === 'all'
+                    ? 'bg-amber-500 text-zinc-950 font-semibold shadow-sm'
+                    : 'text-zinc-400 hover:text-zinc-200 font-medium'
+                }`}
+              >
+                Tutte ({soci.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={statusFilter === 'libro'}
+                onClick={() => setStatusFilter('libro')}
+                className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                  statusFilter === 'libro'
+                    ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/60 font-semibold'
+                    : 'text-zinc-400 hover:text-zinc-200 font-medium'
+                }`}
+              >
+                Libro Soci ({libroSociCount})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={statusFilter === 'active'}
+                onClick={() => setStatusFilter('active')}
+                className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                  statusFilter === 'active'
+                    ? 'bg-amber-500 text-zinc-950 font-semibold shadow-sm'
+                    : 'text-zinc-400 hover:text-zinc-200 font-medium'
+                }`}
+              >
+                Attivi ({activeCount})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={statusFilter === 'todo'}
+                onClick={() => setStatusFilter('todo')}
+                className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                  statusFilter === 'todo'
+                    ? 'bg-amber-500 text-zinc-950 font-semibold shadow-sm'
+                    : 'text-zinc-400 hover:text-zinc-200 font-medium'
+                }`}
+              >
+                Da fare ({todoTesseraCount})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={statusFilter === 'bozza'}
+                onClick={() => setStatusFilter('bozza')}
+                className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                  statusFilter === 'bozza'
+                    ? 'bg-amber-500/25 text-amber-200 border border-amber-400/60 font-semibold'
+                    : 'text-zinc-400 hover:text-zinc-200 font-medium'
+                }`}
+              >
+                In bozza ({bozzaCount})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={statusFilter === 'expiring'}
+                onClick={() => setStatusFilter('expiring')}
+                className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                  statusFilter === 'expiring'
+                    ? 'bg-amber-500 text-zinc-950 font-semibold shadow-sm'
+                    : 'text-zinc-400 hover:text-zinc-200 font-medium'
+                }`}
+              >
+                In scadenza ({expiringSectionItems.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={statusFilter === 'ceased'}
+                onClick={() => setStatusFilter('ceased')}
+                className={`px-2.5 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                  statusFilter === 'ceased'
+                    ? 'bg-rose-500/25 text-rose-200 border border-rose-400/60 font-semibold'
+                    : 'text-zinc-400 hover:text-zinc-200 font-medium'
+                }`}
+              >
+                Cessati ({ceasedCount})
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Row 3: Selection actions bar (always contained within card width) */}
+        {isAdmin && selectedIds.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 bg-red-500/10 border border-red-500/30 rounded-lg min-w-0">
+            <span className="text-xs font-medium text-red-200 tabular-nums">
+              {selectedIds.length}{' '}
+              {selectedIds.length === 1 ? 'nominativo selezionato' : 'nominativi selezionati'}
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedIds([])}
+                className="inline-flex items-center justify-center min-h-[36px] px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium rounded-lg border border-[#2d3240] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Annulla selezione
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteOpen(true)}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3.5 py-1.5 bg-red-600 hover:bg-red-500 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                {selectedIds.length === 1 ? 'Elimina selezionato' : 'Elimina selezionati'}
+              </button>
+            </div>
+          </div>
+        )}
 
         {isAdmin && hasMoreOnServer && searchQuery.trim().length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400 pt-1">
@@ -3204,9 +3293,12 @@ export function LineupArchivio({
                         <ChevronLeft className="w-3.5 h-3.5" />
                         Prec.
                       </button>
-                      <span className="px-2 tabular-nums text-zinc-300 font-medium whitespace-nowrap">
-                        {safePage} / {totalPages}
-                      </span>
+                      <PageJumpInput
+                        currentPage={safePage}
+                        totalPages={totalPages}
+                        onPageChange={setCurrentPage}
+                        ariaLabel="Vai alla pagina nell'elenco tesserati"
+                      />
                       <button
                         type="button"
                         disabled={safePage >= totalPages}

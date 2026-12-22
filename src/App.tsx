@@ -64,6 +64,7 @@ function formatQuota(amount: number): string {
 
 const LOADED_LIMIT_STORAGE_PREFIX = 'disaster_admin_loaded_limit_v1_';
 const SOCI_CACHE_STORAGE_PREFIX = 'disaster_soci_cache_v1_';
+const EXPIRING_CACHE_STORAGE_PREFIX = 'disaster_expiring_cache_v1_';
 
 interface CachedSocioRecord extends Omit<Socio, 'createdAt' | 'updatedAt'> {
   createdAtMs?: number | null;
@@ -149,8 +150,71 @@ function clearUserSociCache(uid: string): void {
   try {
     window.localStorage.removeItem(`${SOCI_CACHE_STORAGE_PREFIX}${uid}`);
     window.localStorage.removeItem(`${LOADED_LIMIT_STORAGE_PREFIX}${uid}`);
+    window.localStorage.removeItem(`${EXPIRING_CACHE_STORAGE_PREFIX}${uid}`);
   } catch {
     // Ignore storage removal errors
+  }
+}
+
+function getTodayIsoKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function isExpiringOrExpiredSocio(socio: Socio): boolean {
+  if (socio.dataCessazione?.trim() || socio.causaCessazione?.trim()) {
+    return false;
+  }
+  const { status } = getMembershipExpiryInfo(socio);
+  return status === 'expired' || status === 'warning_10d' || status === 'expiring_30d';
+}
+
+function readCachedExpiringSoci(uid: string): { date: string; items: Socio[] } | null {
+  try {
+    const raw = window.localStorage.getItem(`${EXPIRING_CACHE_STORAGE_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { date?: unknown; items?: unknown };
+    if (typeof parsed?.date !== 'string' || !Array.isArray(parsed?.items)) {
+      return null;
+    }
+    const items = parsed.items
+      .filter((item): item is CachedSocioRecord => Boolean(item && typeof item.id === 'string'))
+      .map((item) => {
+        const { createdAtMs, updatedAtMs, ...rest } = item;
+        return {
+          ...rest,
+          createdAt:
+            typeof createdAtMs === 'number' ? Timestamp.fromMillis(createdAtMs) : null,
+          updatedAt:
+            typeof updatedAtMs === 'number' ? Timestamp.fromMillis(updatedAtMs) : null,
+        };
+      });
+    return { date: parsed.date, items };
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedExpiringSoci(uid: string, items: Socio[], date = getTodayIsoKey()): void {
+  try {
+    const serialized = items.map((s) => {
+      const { createdAt, updatedAt, tesseraQrImage: _dropQr, ...rest } = s;
+      void _dropQr;
+      return {
+        ...rest,
+        createdAtMs: createdAt?.toMillis?.() ?? null,
+        updatedAtMs: updatedAt?.toMillis?.() ?? null,
+      };
+    });
+    window.localStorage.setItem(
+      `${EXPIRING_CACHE_STORAGE_PREFIX}${uid}`,
+      JSON.stringify({ date, items: serialized })
+    );
+  } catch {
+    // Ignore storage quota or private mode errors
   }
 }
 
@@ -169,6 +233,10 @@ export default function App() {
 
   const [soci, setSoci] = useState<Socio[]>([]);
   const [adminQuickSoci, setAdminQuickSoci] = useState<Socio[] | null>(null);
+  const [expiringExtraSoci, setExpiringExtraSoci] = useState<Socio[]>([]);
+  const [expiringScanComplete, setExpiringScanComplete] = useState(false);
+  const [expiringScanning, setExpiringScanning] = useState(false);
+  const [expiringScanNonce, setExpiringScanNonce] = useState(0);
   const [loadingSoci, setLoadingSoci] = useState(false);
   const [sociError, setSociError] = useState<string | null>(null);
   const [loadedLimit, setLoadedLimit] = useState<number | null>(INITIAL_ADMIN_LIMIT);
@@ -210,9 +278,23 @@ export default function App() {
     ({ expiry }) => expiry.status === 'expired'
   );
 
+  const expiringMergedSoci = useMemo(() => {
+    if (!user || !admin) return soci;
+    if (loadedLimit === null) return soci;
+    const merged = new Map<string, Socio>();
+    for (const s of expiringExtraSoci) {
+      merged.set(s.id, s);
+    }
+    // Live snapshot entries always win so recent edits/renewals appear immediately
+    for (const s of soci) {
+      merged.set(s.id, s);
+    }
+    return Array.from(merged.values());
+  }, [user, admin, loadedLimit, soci, expiringExtraSoci]);
+
   const expiringAdminCards = useMemo(() => {
     if (!user || !admin) return [];
-    return soci
+    return expiringMergedSoci
       .filter(
         (socio) =>
           !socio.dataCessazione?.trim() && !socio.causaCessazione?.trim()
@@ -231,7 +313,7 @@ export default function App() {
         (a, b) =>
           (a.expiry.daysRemaining ?? 9999) - (b.expiry.daysRemaining ?? 9999)
       );
-  }, [user, admin, soci]);
+  }, [user, admin, expiringMergedSoci]);
 
   const adminExpiredCount = useMemo(
     () =>
@@ -494,6 +576,91 @@ export default function App() {
     };
   }, [authReady, user, admin, sharedAccess, loadedLimit]);
 
+  useEffect(() => {
+    if (!authReady || !user?.emailVerified || !admin) {
+      setExpiringExtraSoci([]);
+      setExpiringScanComplete(false);
+      setExpiringScanning(false);
+      return;
+    }
+
+    if (loadedLimit === null) {
+      setExpiringScanComplete(true);
+      setExpiringScanning(false);
+      return;
+    }
+
+    const todayKey = getTodayIsoKey();
+    if (expiringScanNonce === 0) {
+      const cached = readCachedExpiringSoci(user.uid);
+      if (cached && cached.date === todayKey) {
+        setExpiringExtraSoci(cached.items);
+        setExpiringScanComplete(true);
+        setExpiringScanning(false);
+        return;
+      }
+    }
+
+    let cancelled = false;
+    setExpiringScanning(true);
+
+    (async () => {
+      try {
+        const snap = await getDocs(
+          query(collection(db, 'soci'), orderBy('createdAt', 'desc'))
+        );
+        if (cancelled) return;
+        const expiringOnly: Socio[] = [];
+        snap.forEach((d) => {
+          const data = d.data() as Omit<Socio, 'id'>;
+          const record: Socio = { id: d.id, ...data };
+          if (isExpiringOrExpiredSocio(record)) {
+            expiringOnly.push(record);
+          }
+        });
+        setTotalSociCount(snap.size);
+        setExpiringExtraSoci(expiringOnly);
+        writeCachedExpiringSoci(user.uid, expiringOnly, todayKey);
+        setExpiringScanComplete(true);
+      } catch (err) {
+        console.warn('Impossibile controllare scadenze complete:', err);
+      } finally {
+        if (!cancelled) {
+          setExpiringScanning(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, admin, loadedLimit, expiringScanNonce]);
+
+  const handleMutateExpiringSocio = useCallback(
+    (id: string, updated: Socio | null) => {
+      if (!user?.uid || !admin) return;
+      setExpiringExtraSoci((prev) => {
+        let next: Socio[];
+        if (!updated || !isExpiringOrExpiredSocio(updated)) {
+          next = prev.filter((item) => item.id !== id);
+        } else {
+          const exists = prev.some((item) => item.id === id);
+          next = exists
+            ? prev.map((item) => (item.id === id ? updated : item))
+            : [updated, ...prev];
+        }
+        writeCachedExpiringSoci(user.uid, next);
+        return next;
+      });
+    },
+    [user, admin]
+  );
+
+  const handleRefreshExpiring = useCallback(() => {
+    setExpiringScanComplete(false);
+    setExpiringScanNonce((n) => n + 1);
+  }, []);
+
   const fetchAllSociForExport = useCallback(async (): Promise<Socio[]> => {
     if (
       !admin ||
@@ -652,6 +819,9 @@ export default function App() {
     setAuthError(null);
     setEditingSocio(null);
     setAdminQuickSoci(null);
+    setExpiringExtraSoci([]);
+    setExpiringScanComplete(false);
+    setExpiringScanning(false);
     setSoci([]);
     setTotalSociCount(null);
     setLoadedLimit(INITIAL_ADMIN_LIMIT);
@@ -703,6 +873,9 @@ export default function App() {
           ? prev.map((item) => (item.id === savedSocio.id ? savedSocio : item))
           : [savedSocio, ...prev];
       });
+      if (admin) {
+        handleMutateExpiringSocio(savedSocio.id, savedSocio);
+      }
     }
     if (!wasEditing && savedSocio) {
       setToast(null);
@@ -1264,7 +1437,10 @@ export default function App() {
             user={user}
             isAdmin={admin}
             associationSettings={associationSettings}
-            soci={soci}
+            soci={admin && activeTab === 'scadenze' ? expiringMergedSoci : soci}
+            loadedCount={soci.length}
+            expiringScanComplete={expiringScanComplete}
+            expiringScanning={expiringScanning}
             totalCount={
               admin ? Math.max(totalSociCount ?? 0, soci.length) : soci.length
             }
@@ -1297,6 +1473,8 @@ export default function App() {
             onExportAll={fetchAllSociForExport}
             onLookupCf={lookupSocioByCf}
             onRefreshCount={refreshTotalSociCount}
+            onRefreshExpiring={handleRefreshExpiring}
+            onExpiringItemChanged={handleMutateExpiringSocio}
             onNotify={(message) => setToast({ message })}
           />
         ) : null}

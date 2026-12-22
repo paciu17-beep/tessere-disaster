@@ -35,6 +35,7 @@ import {
   reorderProgressiviByImmissione,
 } from '../utils/progressiviSync';
 import { normalizePhoneNumber } from '../utils/validation';
+import { PageJumpInput } from './PageJumpInput';
 
 interface LibroSociViewProps {
   soci: Socio[];
@@ -1011,7 +1012,7 @@ export function LibroSociView({
 
         {/* Pagination */}
         {!loading && filteredSoci.length > ROWS_PER_PAGE && (
-          <div className="px-4 sm:px-6 py-3.5 border-t border-[#272b36] bg-[#13161c] flex items-center justify-between gap-4 text-xs text-zinc-400 tabular-nums">
+          <div className="px-4 sm:px-6 py-3.5 border-t border-[#272b36] bg-[#13161c] flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-zinc-400 tabular-nums">
             <span>
               Pagina {safePage} di {totalPages} · {filteredSoci.length} nominativi
             </span>
@@ -1021,17 +1022,25 @@ export function LibroSociView({
                 disabled={safePage <= 1}
                 onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
                 aria-label="Pagina precedente"
-                className="p-1.5 rounded-md bg-[#171a21] border border-[#2d3240] text-zinc-200 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] rounded-md bg-[#171a21] hover:bg-zinc-800 border border-[#2d3240] text-zinc-200 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
               >
                 <ChevronLeft className="w-4 h-4" />
+                <span className="hidden sm:inline">Prec.</span>
               </button>
+              <PageJumpInput
+                currentPage={safePage}
+                totalPages={totalPages}
+                onPageChange={setCurrentPage}
+                ariaLabel="Vai alla pagina nel Libro Soci"
+              />
               <button
                 type="button"
                 disabled={safePage >= totalPages}
                 onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
                 aria-label="Pagina successiva"
-                className="p-1.5 rounded-md bg-[#171a21] border border-[#2d3240] text-zinc-200 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] rounded-md bg-[#171a21] hover:bg-zinc-800 border border-[#2d3240] text-zinc-200 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
               >
+                <span className="hidden sm:inline">Succ.</span>
                 <ChevronRight className="w-4 h-4" />
               </button>
             </div>

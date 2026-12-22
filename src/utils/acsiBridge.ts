@@ -1,7 +1,13 @@
 import JSZip from 'jszip';
 import type { ImportedRowPreview } from '../types';
 import { decodeCodiceFiscale } from './codiceFiscaleCodec';
-import { normalizePhoneNumber, parseExcelRows } from './validation';
+import {
+  DEFAULT_ACSI_ASSICURAZIONE,
+  DEFAULT_ACSI_DISCIPLINE_ACSI,
+  DEFAULT_ACSI_QUALIFICA,
+  normalizePhoneNumber,
+  parseExcelRows,
+} from './validation';
 
 export interface AcsiSyncMemberData {
   cognome: string;
@@ -12,6 +18,14 @@ export interface AcsiSyncMemberData {
   dataNascita?: string;
   luogoNascita?: string;
   sesso?: string;
+  senzaCfItaliano?: boolean;
+  tipoTesseraAcsi?: string;
+  personaConDisabilita?: boolean;
+  dataCertificatoMedico?: string;
+  qualificaAcsi?: string;
+  disciplineAcsi?: string[];
+  disciplineConi?: string[];
+  assicurazioneAcsi?: string;
   consenso24?: 'Presto il consenso' | 'Non presto' | '';
   consenso25?: 'Presto il consenso' | 'Non presto' | '';
   autorizzazioneImmagine?: 'Autorizzo' | 'Non autorizzo' | '';
@@ -1030,6 +1044,9 @@ export function buildAcsiExtractorScript(options: AcsiExtractorOptions): string 
 
 export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
   const cfDecoded = member.cf ? decodeCodiceFiscale(member.cf) : null;
+  const cleanedDiscAcsi = Array.isArray(member.disciplineAcsi)
+    ? member.disciplineAcsi.map((s) => String(s || '').trim()).filter(Boolean)
+    : [];
   const payload: AcsiSyncMemberData = {
     cognome: (member.cognome || '').trim().toUpperCase(),
     nome: (member.nome || '').trim().toUpperCase(),
@@ -1039,6 +1056,20 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     dataNascita: member.dataNascita || cfDecoded?.dataNascita || '',
     luogoNascita: member.luogoNascita || cfDecoded?.luogoNascita || '',
     sesso: member.sesso || cfDecoded?.sesso || '',
+    senzaCfItaliano: Boolean(member.senzaCfItaliano),
+    tipoTesseraAcsi: (member.tipoTesseraAcsi || '').trim(),
+    personaConDisabilita: Boolean(member.personaConDisabilita),
+    dataCertificatoMedico: (member.dataCertificatoMedico || '').trim(),
+    qualificaAcsi: (member.qualificaAcsi || '').trim() || DEFAULT_ACSI_QUALIFICA,
+    disciplineAcsi:
+      cleanedDiscAcsi.length > 0
+        ? cleanedDiscAcsi
+        : [...DEFAULT_ACSI_DISCIPLINE_ACSI],
+    disciplineConi: Array.isArray(member.disciplineConi)
+      ? member.disciplineConi.map((s) => String(s || '').trim()).filter(Boolean)
+      : [],
+    assicurazioneAcsi:
+      (member.assicurazioneAcsi || '').trim() || DEFAULT_ACSI_ASSICURAZIONE,
     consenso24: member.consenso24 || '',
     consenso25: member.consenso25 || '',
     autorizzazioneImmagine: member.autorizzazioneImmagine || '',
@@ -1048,6 +1079,24 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
   const data = ${JSON.stringify(payload)};
   const norm = (s) => String(s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const esc = (v) => (typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(v) : String(v).replace(/"/g, '\\\\"'));
+  const toIsoDate = (raw) => {
+    const s = String(raw || '').trim();
+    if (/^\\d{4}-\\d{2}-\\d{2}$/.test(s)) return s;
+    const m = s.match(/^(\\d{1,2})[\\/\\-.](\\d{1,2})[\\/\\-.](\\d{4})$/);
+    if (!m) return '';
+    return m[3] + '-' + String(m[2]).padStart(2, '0') + '-' + String(m[1]).padStart(2, '0');
+  };
+  const toItDate = (raw) => {
+    const s = String(raw || '').trim();
+    const m = s.match(/^(\\d{4})-(\\d{2})-(\\d{2})$/);
+    if (m) return m[3] + '/' + m[2] + '/' + m[1];
+    return s;
+  };
+  const splitPhone = (tel) => {
+    const t = String(tel || '').trim();
+    const m = t.match(/^(\\+\\d{1,4})\\s*(.*)$/);
+    return m ? { prefix: m[1], local: m[2] } : { prefix: '+39', local: t };
+  };
   const labelFor = (el) => {
     const id = el.id ? document.querySelector('label[for="' + esc(el.id) + '"]') : null;
     const parentLabel = el.closest('label');
@@ -1067,16 +1116,55 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
   };
   const setVal = (el, val) => {
     if (!el || val === undefined || val === null || val === '') return false;
-    const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    if (el.tagName === 'SELECT') return setSelectVal(el, val);
+    const next = el.type === 'date' ? toIsoDate(val) : (el.type === 'text' && /data/i.test(labelFor(el)) ? toItDate(val) : String(val));
+    if (!next) return false;
+    const proto = HTMLInputElement.prototype;
     const desc = Object.getOwnPropertyDescriptor(proto, 'value');
-    if (desc && desc.set) desc.set.call(el, val);
-    else el.value = val;
+    if (desc && desc.set) desc.set.call(el, next);
+    else el.value = next;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new Event('blur', { bubbles: true }));
+    return true;
+  };
+  const matchOption = (opts, rawVal) => {
+    const target = norm(rawVal);
+    if (!target) return null;
+    return (
+      opts.find((o) => norm(o.value) === target || norm(o.textContent) === target) ||
+      opts.find((o) => o.value !== '' && (norm(o.textContent).includes(target) || target.includes(norm(o.textContent))))
+    );
+  };
+  const setSelectVal = (el, rawVal) => {
+    if (!el || rawVal === undefined || rawVal === null || rawVal === '') return false;
+    const opts = [...el.options];
+    if (el.multiple && Array.isArray(rawVal)) {
+      const wanted = rawVal.map((v) => norm(v)).filter(Boolean);
+      let changed = false;
+      for (const opt of opts) {
+        const match = opt.value !== '' && wanted.some((w) => norm(opt.value) === w || norm(opt.textContent) === w || norm(opt.textContent).includes(w));
+        if (opt.selected !== match) { opt.selected = match; changed = true; }
+      }
+      if (changed) {
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        el.dispatchEvent(new Event('blur', { bubbles: true }));
+      }
+      return changed || wanted.length > 0;
+    }
+    const found = matchOption(opts, Array.isArray(rawVal) ? rawVal[0] : rawVal);
+    if (!found) return false;
+    const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+    if (desc && desc.set) desc.set.call(el, found.value);
+    else el.value = found.value;
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
     el.dispatchEvent(new Event('blur', { bubbles: true }));
     return true;
   };
   const toBoolChoice = (val) => {
+    if (typeof val === 'boolean') return val ? 'si' : 'no';
     const n = norm(val);
     if (!n) return null;
     if (n.includes('non presto') || n.includes('non autorizzo') || n === 'no' || n === '0' || n === 'false') return 'no';
@@ -1098,9 +1186,13 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
   const radioTopic = (el) => {
     const attrHint = norm([el.getAttribute('name'), el.id, el.getAttribute('formcontrolname'), el.getAttribute('data-vv-name')].filter(Boolean).join(' '));
     const checkHint = (txt, isAttr) => {
+      const hasSenzaCf = txt.includes('senza codice fiscale') || (isAttr && (txt.includes('senzacf') || txt.includes('notaxcode') || txt.includes('no cf')));
+      const hasDisab = txt.includes('persona con disabilit') || txt.includes('disabilita') || (isAttr && (txt.includes('disab') || txt.includes('handicap')));
       const has24 = txt.includes('punto 2 4') || /\\b2 4\\b/.test(txt) || (isAttr && (txt.includes('24') || txt.includes('2 4')));
       const has25 = txt.includes('punto 2 5') || /\\b2 5\\b/.test(txt) || (isAttr && (txt.includes('25') || txt.includes('2 5')));
       const hasImg = txt.includes('fotografie') || txt.includes('riprese audio') || txt.includes('propria immagine') || txt.includes('autorizzato acsi') || txt.includes('marketing promo') || (isAttr && (txt.includes('image') || txt.includes('immagine') || txt.includes('photo')));
+      if (hasSenzaCf && !hasDisab && !has24 && !has25 && !hasImg) return 'senzaCfItaliano';
+      if (hasDisab && !hasSenzaCf && !has24 && !has25 && !hasImg) return 'personaConDisabilita';
       const count = (has24 ? 1 : 0) + (has25 ? 1 : 0) + (hasImg ? 1 : 0);
       if (count === 1) {
         if (has24) return 'consenso24';
@@ -1157,20 +1249,44 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     }
     return true;
   };
+  const phoneParts = splitPhone(data.telefono);
   const inputs = [...document.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select')];
   let filled = 0;
   const matched = [];
+  const isPhonePrefixSelect = (el, hint) => {
+    if (el.tagName !== 'SELECT') return false;
+    if (hint.includes('prefiss')) return true;
+    return [...el.options].some((o) => {
+      const txt = String(o.textContent || o.value || '').trim();
+      return norm(txt).includes('39 italy') || /^\\+39\\b/.test(txt);
+    });
+  };
   for (const el of inputs) {
     const hint = labelFor(el);
-    if (!hint) continue;
+    if (!hint && !isPhonePrefixSelect(el, '')) continue;
+    if (isPhonePrefixSelect(el, hint)) {
+      if (setSelectVal(el, phoneParts.prefix || '+39')) { filled++; matched.push('prefisso'); }
+      continue;
+    }
     if ((hint.includes('cognome') || hint.includes('surname')) && setVal(el, data.cognome)) { filled++; matched.push('cognome'); }
     else if ((hint.includes('nome') || hint.includes('first name')) && !hint.includes('cognome') && setVal(el, data.nome)) { filled++; matched.push('nome'); }
-    else if ((hint.includes('codice fiscale') || hint.includes('taxcode') || hint === 'cf') && setVal(el, data.cf)) { filled++; matched.push('cf'); }
+    else if ((hint.includes('codice fiscale') || hint.includes('taxcode') || hint === 'cf') && !hint.includes('senza') && setVal(el, data.cf)) { filled++; matched.push('cf'); }
     else if ((hint.includes('email') || hint.includes('mail')) && setVal(el, data.email)) { filled++; matched.push('email'); }
-    else if ((hint.includes('cellulare') || hint.includes('telefono') || hint.includes('mobile') || hint.includes('phone')) && setVal(el, data.telefono)) { filled++; matched.push('telefono'); }
+    else if (hint.includes('cellulare') || hint.includes('telefono') || hint.includes('mobile') || hint.includes('phone')) {
+      const hasPrefixSelect = Boolean(el.closest('.form-group, .row, .input-group, div')?.querySelector('select'));
+      if (setVal(el, hasPrefixSelect ? phoneParts.local : data.telefono)) { filled++; matched.push('telefono'); }
+    }
     else if ((hint.includes('data di nascita') || hint.includes('data nascita')) && setVal(el, data.dataNascita)) { filled++; matched.push('dataNascita'); }
+    else if ((hint.includes('certificato medico') || hint.includes('emissione certificato')) && setVal(el, data.dataCertificatoMedico)) { filled++; matched.push('dataCertificatoMedico'); }
+    else if (hint.includes('qualifica') && setSelectVal(el, data.qualificaAcsi)) { filled++; matched.push('qualificaAcsi'); }
+    else if ((hint.includes('discipline acsi') || hint.includes('disciplina acsi')) && data.disciplineAcsi?.length && setSelectVal(el, data.disciplineAcsi)) { filled++; matched.push('disciplineAcsi'); }
+    else if ((hint.includes('discipline coni') || hint.includes('disciplina coni')) && data.disciplineConi?.length && setSelectVal(el, data.disciplineConi)) { filled++; matched.push('disciplineConi'); }
+    else if ((hint.includes('assicurazione') || hint.includes('polizza')) && setSelectVal(el, data.assicurazioneAcsi)) { filled++; matched.push('assicurazioneAcsi'); }
+    else if (el.tagName === 'SELECT' && hint.includes('tessera') && !hint.includes('numero') && !hint.includes('altra') && setSelectVal(el, data.tipoTesseraAcsi)) { filled++; matched.push('tipoTesseraAcsi'); }
   }
-  const desiredConsents = {
+  const desiredRadios = {
+    senzaCfItaliano: typeof data.senzaCfItaliano === 'boolean' ? toBoolChoice(data.senzaCfItaliano) : null,
+    personaConDisabilita: typeof data.personaConDisabilita === 'boolean' ? toBoolChoice(data.personaConDisabilita) : null,
     consenso24: toBoolChoice(data.consenso24),
     consenso25: toBoolChoice(data.consenso25),
     autorizzazioneImmagine: toBoolChoice(data.autorizzazioneImmagine),
@@ -1179,7 +1295,7 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     const topic = radioTopic(r);
     const choice = radioChoice(r);
     if (!topic || !choice) continue;
-    if (desiredConsents[topic] && desiredConsents[topic] === choice) {
+    if (desiredRadios[topic] && desiredRadios[topic] === choice) {
       if (selectRadio(r)) { filled++; matched.push(topic + ':' + choice); }
     }
   }
@@ -1195,6 +1311,27 @@ export function buildReadAcsiConsoleScript(): string {
   return `(() => {
   const norm = (s) => String(s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const esc = (v) => (typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(v) : String(v).replace(/"/g, '\\\\"'));
+  const toItDate = (raw) => {
+    const s = String(raw || '').trim();
+    const m = s.match(/^(\\d{4})-(\\d{2})-(\\d{2})$/);
+    if (m) return m[3] + '/' + m[2] + '/' + m[1];
+    return s;
+  };
+  const isPlaceholder = (txt) => {
+    const n = norm(txt);
+    return !n || n.startsWith('seleziona') || n === 'scegli' || n === 'nessuna';
+  };
+  const readSelectValues = (el) => {
+    if (el.multiple) {
+      return [...el.selectedOptions]
+        .map((o) => String(o.textContent || o.value || '').trim())
+        .filter((t) => !isPlaceholder(t));
+    }
+    const opt = el.selectedOptions?.[0];
+    if (!opt || opt.value === '') return '';
+    const txt = String(opt.textContent || opt.value || '').trim();
+    return isPlaceholder(txt) ? '' : txt;
+  };
   const labelFor = (el) => {
     const id = el.id ? document.querySelector('label[for="' + esc(el.id) + '"]') : null;
     const parentLabel = el.closest('label');
@@ -1227,9 +1364,13 @@ export function buildReadAcsiConsoleScript(): string {
   const radioTopic = (el) => {
     const attrHint = norm([el.getAttribute('name'), el.id, el.getAttribute('formcontrolname'), el.getAttribute('data-vv-name')].filter(Boolean).join(' '));
     const checkHint = (txt, isAttr) => {
+      const hasSenzaCf = txt.includes('senza codice fiscale') || (isAttr && (txt.includes('senzacf') || txt.includes('notaxcode') || txt.includes('no cf')));
+      const hasDisab = txt.includes('persona con disabilit') || txt.includes('disabilita') || (isAttr && (txt.includes('disab') || txt.includes('handicap')));
       const has24 = txt.includes('punto 2 4') || /\\b2 4\\b/.test(txt) || (isAttr && (txt.includes('24') || txt.includes('2 4')));
       const has25 = txt.includes('punto 2 5') || /\\b2 5\\b/.test(txt) || (isAttr && (txt.includes('25') || txt.includes('2 5')));
       const hasImg = txt.includes('fotografie') || txt.includes('riprese audio') || txt.includes('propria immagine') || txt.includes('autorizzato acsi') || txt.includes('marketing promo') || (isAttr && (txt.includes('image') || txt.includes('immagine') || txt.includes('photo')));
+      if (hasSenzaCf && !hasDisab && !has24 && !has25 && !hasImg) return 'senzaCfItaliano';
+      if (hasDisab && !hasSenzaCf && !has24 && !has25 && !hasImg) return 'personaConDisabilita';
       const count = (has24 ? 1 : 0) + (has25 ? 1 : 0) + (hasImg ? 1 : 0);
       if (count === 1) {
         if (has24) return 'consenso24';
@@ -1270,22 +1411,57 @@ export function buildReadAcsiConsoleScript(): string {
     }
     return null;
   };
-  const out = { cognome: '', nome: '', cf: '', email: '', telefono: '', consenso24: '', consenso25: '', autorizzazioneImmagine: '' };
+  const out = {
+    cognome: '',
+    nome: '',
+    cf: '',
+    email: '',
+    telefono: '',
+    senzaCfItaliano: false,
+    tipoTesseraAcsi: '',
+    personaConDisabilita: false,
+    dataCertificatoMedico: '',
+    qualificaAcsi: '',
+    disciplineAcsi: [],
+    disciplineConi: [],
+    assicurazioneAcsi: '',
+    consenso24: '',
+    consenso25: '',
+    autorizzazioneImmagine: '',
+  };
   for (const el of document.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select')) {
+    const hint = labelFor(el);
+    if (!hint) continue;
+    if (el.tagName === 'SELECT') {
+      const sval = readSelectValues(el);
+      if (Array.isArray(sval)) {
+        if (sval.length > 0 && (hint.includes('discipline acsi') || hint.includes('disciplina acsi'))) out.disciplineAcsi = sval;
+        else if (sval.length > 0 && (hint.includes('discipline coni') || hint.includes('disciplina coni'))) out.disciplineConi = sval;
+      } else if (sval) {
+        if (!out.qualificaAcsi && hint.includes('qualifica')) out.qualificaAcsi = sval;
+        else if (!out.assicurazioneAcsi && (hint.includes('assicurazione') || hint.includes('polizza'))) out.assicurazioneAcsi = sval;
+        else if (!out.tipoTesseraAcsi && hint.includes('tessera') && !hint.includes('numero') && !hint.includes('altra')) out.tipoTesseraAcsi = sval;
+        else if (out.disciplineAcsi.length === 0 && (hint.includes('discipline acsi') || hint.includes('disciplina acsi'))) out.disciplineAcsi = [sval];
+        else if (out.disciplineConi.length === 0 && (hint.includes('discipline coni') || hint.includes('disciplina coni'))) out.disciplineConi = [sval];
+      }
+      continue;
+    }
     const val = (el.value || '').trim();
     if (!val) continue;
-    const hint = labelFor(el);
     if (!out.cognome && (hint.includes('cognome') || hint.includes('surname'))) out.cognome = val.toUpperCase();
     else if (!out.nome && (hint.includes('nome') || hint.includes('first name')) && !hint.includes('cognome')) out.nome = val.toUpperCase();
-    else if (!out.cf && (hint.includes('codice fiscale') || hint.includes('taxcode') || hint === 'cf')) out.cf = val.toUpperCase();
+    else if (!out.cf && (hint.includes('codice fiscale') || hint.includes('taxcode') || hint === 'cf') && !hint.includes('senza')) out.cf = val.toUpperCase();
     else if (!out.email && (hint.includes('email') || hint.includes('mail'))) out.email = val.toLowerCase();
     else if (!out.telefono && (hint.includes('cellulare') || hint.includes('telefono') || hint.includes('mobile') || hint.includes('phone'))) out.telefono = val;
+    else if (!out.dataCertificatoMedico && (hint.includes('certificato medico') || hint.includes('emissione certificato'))) out.dataCertificatoMedico = toItDate(val);
   }
   for (const r of document.querySelectorAll('input[type="radio"]:checked')) {
     const topic = radioTopic(r);
     const choice = radioChoice(r);
     if (!topic || !choice) continue;
-    if (topic === 'consenso24') out.consenso24 = choice === 'si' ? 'Presto il consenso' : 'Non presto';
+    if (topic === 'senzaCfItaliano') out.senzaCfItaliano = choice === 'si';
+    else if (topic === 'personaConDisabilita') out.personaConDisabilita = choice === 'si';
+    else if (topic === 'consenso24') out.consenso24 = choice === 'si' ? 'Presto il consenso' : 'Non presto';
     else if (topic === 'consenso25') out.consenso25 = choice === 'si' ? 'Presto il consenso' : 'Non presto';
     else if (topic === 'autorizzazioneImmagine') out.autorizzazioneImmagine = choice === 'si' ? 'Autorizzo' : 'Non autorizzo';
   }
@@ -1302,9 +1478,9 @@ export async function generateAcsiChromeExtensionZip(): Promise<Blob> {
   const manifest = {
     manifest_version: 3,
     name: 'APS DIS_ASTER ↔ ACSI Online Sync',
-    version: '1.1.0',
+    version: '1.3.0',
     description:
-      'Sincronizza in tempo reale i campi e i consensi (2.4, 2.5, immagine) tra acsionline.org e il modulo APS DIS_ASTER (tessere-disaster).',
+      'Sincronizza in tempo reale anagrafica, campi ACSI con valori fissi preimpostati (No senza CF, No disabilità, +39, Socio Ordinario, Culturale Ricreativa, 101 - Culturale Ricreativa) e consensi (2.4, 2.5, immagine) tra acsionline.org e APS DIS_ASTER.',
     permissions: ['storage', 'tabs'],
     host_permissions: [
       'https://www.acsionline.org/*',
@@ -1420,12 +1596,58 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       d?.cf || '',
       d?.email || '',
       d?.telefono || '',
+      d?.senzaCfItaliano ? '1' : '0',
+      d?.tipoTesseraAcsi || '',
+      d?.personaConDisabilita ? '1' : '0',
+      d?.dataCertificatoMedico || '',
+      d?.qualificaAcsi || '',
+      Array.isArray(d?.disciplineAcsi) ? d.disciplineAcsi.join(',') : '',
+      Array.isArray(d?.disciplineConi) ? d.disciplineConi.join(',') : '',
+      d?.assicurazioneAcsi || '',
       d?.consenso24 || '',
       d?.consenso25 || '',
       d?.autorizzazioneImmagine || '',
     ].join('|');
 
   const esc = (v) => (typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(v) : String(v).replace(/"/g, '\\\\"'));
+
+  const toIsoDate = (raw) => {
+    const s = String(raw || '').trim();
+    if (/^\\d{4}-\\d{2}-\\d{2}$/.test(s)) return s;
+    const m = s.match(/^(\\d{1,2})[\\/\\-.](\\d{1,2})[\\/\\-.](\\d{4})$/);
+    if (!m) return '';
+    return m[3] + '-' + String(m[2]).padStart(2, '0') + '-' + String(m[1]).padStart(2, '0');
+  };
+
+  const toItDate = (raw) => {
+    const s = String(raw || '').trim();
+    const m = s.match(/^(\\d{4})-(\\d{2})-(\\d{2})$/);
+    if (m) return m[3] + '/' + m[2] + '/' + m[1];
+    return s;
+  };
+
+  const splitPhone = (tel) => {
+    const t = String(tel || '').trim();
+    const m = t.match(/^(\\+\\d{1,4})\\s*(.*)$/);
+    return m ? { prefix: m[1], local: m[2] } : { prefix: '+39', local: t };
+  };
+
+  const isPlaceholder = (txt) => {
+    const n = norm(txt);
+    return !n || n.startsWith('seleziona') || n === 'scegli' || n === 'nessuna';
+  };
+
+  const readSelectValues = (el) => {
+    if (el.multiple) {
+      return [...el.selectedOptions]
+        .map((o) => String(o.textContent || o.value || '').trim())
+        .filter((t) => !isPlaceholder(t));
+    }
+    const opt = el.selectedOptions?.[0];
+    if (!opt || opt.value === '') return '';
+    const txt = String(opt.textContent || opt.value || '').trim();
+    return isPlaceholder(txt) ? '' : txt;
+  };
 
   const getHint = (el) => {
     const idLabel = el.id ? document.querySelector('label[for="' + esc(el.id) + '"]') : null;
@@ -1447,9 +1669,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   const setNativeValue = (el, val) => {
     if (!el || val === undefined || val === null) return;
-    const next = String(val);
-    if (el.value === next) return;
-    const proto = el.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+    if (el.tagName === 'SELECT') {
+      setNativeSelect(el, val);
+      return;
+    }
+    const next = el.type === 'date' ? toIsoDate(val) : (el.type === 'text' && /data/i.test(getHint(el)) ? toItDate(val) : String(val));
+    if (!next || el.value === next) return;
+    const proto = HTMLInputElement.prototype;
     const desc = Object.getOwnPropertyDescriptor(proto, 'value');
     if (desc && desc.set) desc.set.call(el, next);
     else el.value = next;
@@ -1458,7 +1684,39 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     el.dispatchEvent(new Event('blur', { bubbles: true }));
   };
 
+  const setNativeSelect = (el, rawVal) => {
+    if (!el || rawVal === undefined || rawVal === null || rawVal === '') return;
+    const opts = [...el.options];
+    if (el.multiple && Array.isArray(rawVal)) {
+      const wanted = rawVal.map((v) => norm(v)).filter(Boolean);
+      let changed = false;
+      for (const opt of opts) {
+        const match = opt.value !== '' && wanted.some((w) => norm(opt.value) === w || norm(opt.textContent) === w || norm(opt.textContent).includes(w));
+        if (opt.selected !== match) { opt.selected = match; changed = true; }
+      }
+      if (changed) {
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        el.dispatchEvent(new Event('blur', { bubbles: true }));
+      }
+      return;
+    }
+    const target = norm(Array.isArray(rawVal) ? rawVal[0] : rawVal);
+    if (!target) return;
+    const found =
+      opts.find((o) => norm(o.value) === target || norm(o.textContent) === target) ||
+      opts.find((o) => o.value !== '' && (norm(o.textContent).includes(target) || target.includes(norm(o.textContent))));
+    if (!found || el.value === found.value) return;
+    const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+    if (desc && desc.set) desc.set.call(el, found.value);
+    else el.value = found.value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new Event('blur', { bubbles: true }));
+  };
+
   const toBoolChoice = (val) => {
+    if (typeof val === 'boolean') return val ? 'si' : 'no';
     const n = norm(val);
     if (!n) return null;
     if (n.includes('non presto') || n.includes('non autorizzo') || n === 'no' || n === '0' || n === 'false') return 'no';
@@ -1482,9 +1740,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const radioTopic = (el) => {
     const attrHint = norm([el.getAttribute('name'), el.id, el.getAttribute('formcontrolname'), el.getAttribute('data-vv-name')].filter(Boolean).join(' '));
     const checkHint = (txt, isAttr) => {
+      const hasSenzaCf = txt.includes('senza codice fiscale') || (isAttr && (txt.includes('senzacf') || txt.includes('notaxcode') || txt.includes('no cf')));
+      const hasDisab = txt.includes('persona con disabilit') || txt.includes('disabilita') || (isAttr && (txt.includes('disab') || txt.includes('handicap')));
       const has24 = txt.includes('punto 2 4') || /\\b2 4\\b/.test(txt) || (isAttr && (txt.includes('24') || txt.includes('2 4')));
       const has25 = txt.includes('punto 2 5') || /\\b2 5\\b/.test(txt) || (isAttr && (txt.includes('25') || txt.includes('2 5')));
       const hasImg = txt.includes('fotografie') || txt.includes('riprese audio') || txt.includes('propria immagine') || txt.includes('autorizzato acsi') || txt.includes('marketing promo') || (isAttr && (txt.includes('image') || txt.includes('immagine') || txt.includes('photo')));
+      if (hasSenzaCf && !hasDisab && !has24 && !has25 && !hasImg) return 'senzaCfItaliano';
+      if (hasDisab && !hasSenzaCf && !has24 && !has25 && !hasImg) return 'personaConDisabilita';
       const count = (has24 ? 1 : 0) + (has25 ? 1 : 0) + (hasImg ? 1 : 0);
       if (count === 1) {
         if (has24) return 'consenso24';
@@ -1541,46 +1803,130 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   };
 
   const readAcsiFields = () => {
-    const data = { cognome: '', nome: '', cf: '', email: '', telefono: '', dataNascita: '', consenso24: '', consenso25: '', autorizzazioneImmagine: '' };
+    const data = {
+      cognome: '',
+      nome: '',
+      cf: '',
+      email: '',
+      telefono: '',
+      dataNascita: '',
+      senzaCfItaliano: false,
+      tipoTesseraAcsi: '',
+      personaConDisabilita: false,
+      dataCertificatoMedico: '',
+      qualificaAcsi: '',
+      disciplineAcsi: [],
+      disciplineConi: [],
+      assicurazioneAcsi: '',
+      consenso24: '',
+      consenso25: '',
+      autorizzazioneImmagine: '',
+    };
     const fields = document.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select');
     for (const el of fields) {
-      const val = (el.value || '').trim();
-      if (!val) continue;
       const hint = getHint(el);
       if (!hint) continue;
+      if (el.tagName === 'SELECT') {
+        const sval = readSelectValues(el);
+        if (Array.isArray(sval)) {
+          if (sval.length > 0 && (hint.includes('discipline acsi') || hint.includes('disciplina acsi'))) data.disciplineAcsi = sval;
+          else if (sval.length > 0 && (hint.includes('discipline coni') || hint.includes('disciplina coni'))) data.disciplineConi = sval;
+        } else if (sval) {
+          if (!data.qualificaAcsi && hint.includes('qualifica')) data.qualificaAcsi = sval;
+          else if (!data.assicurazioneAcsi && (hint.includes('assicurazione') || hint.includes('polizza'))) data.assicurazioneAcsi = sval;
+          else if (!data.tipoTesseraAcsi && hint.includes('tessera') && !hint.includes('numero') && !hint.includes('altra')) data.tipoTesseraAcsi = sval;
+          else if (data.disciplineAcsi.length === 0 && (hint.includes('discipline acsi') || hint.includes('disciplina acsi'))) data.disciplineAcsi = [sval];
+          else if (data.disciplineConi.length === 0 && (hint.includes('discipline coni') || hint.includes('disciplina coni'))) data.disciplineConi = [sval];
+        }
+        continue;
+      }
+      const val = (el.value || '').trim();
+      if (!val) continue;
       if (!data.cognome && (hint.includes('cognome') || hint.includes('surname'))) data.cognome = val.toUpperCase();
       else if (!data.nome && (hint.includes('nome') || hint.includes('first name')) && !hint.includes('cognome')) data.nome = val.toUpperCase();
-      else if (!data.cf && (hint.includes('codice fiscale') || hint.includes('taxcode') || hint === 'cf')) data.cf = val.toUpperCase();
+      else if (!data.cf && (hint.includes('codice fiscale') || hint.includes('taxcode') || hint === 'cf') && !hint.includes('senza')) data.cf = val.toUpperCase();
       else if (!data.email && (hint.includes('email') || hint.includes('mail'))) data.email = val.toLowerCase();
       else if (!data.telefono && (hint.includes('cellulare') || hint.includes('telefono') || hint.includes('mobile') || hint.includes('phone'))) data.telefono = val;
       else if (!data.dataNascita && (hint.includes('data di nascita') || hint.includes('data nascita'))) data.dataNascita = val;
+      else if (!data.dataCertificatoMedico && (hint.includes('certificato medico') || hint.includes('emissione certificato'))) data.dataCertificatoMedico = toItDate(val);
     }
     for (const r of document.querySelectorAll('input[type="radio"]:checked')) {
       const topic = radioTopic(r);
       const choice = radioChoice(r);
       if (!topic || !choice) continue;
-      if (topic === 'consenso24') data.consenso24 = choice === 'si' ? 'Presto il consenso' : 'Non presto';
+      if (topic === 'senzaCfItaliano') data.senzaCfItaliano = choice === 'si';
+      else if (topic === 'personaConDisabilita') data.personaConDisabilita = choice === 'si';
+      else if (topic === 'consenso24') data.consenso24 = choice === 'si' ? 'Presto il consenso' : 'Non presto';
       else if (topic === 'consenso25') data.consenso25 = choice === 'si' ? 'Presto il consenso' : 'Non presto';
       else if (topic === 'autorizzazioneImmagine') data.autorizzazioneImmagine = choice === 'si' ? 'Autorizzo' : 'Non autorizzo';
     }
     return data;
   };
 
-  const fillAcsiFields = (data) => {
-    if (!data) return;
+  const FIXED_DEFAULTS = {
+    senzaCfItaliano: false,
+    personaConDisabilita: false,
+    qualificaAcsi: ${JSON.stringify(DEFAULT_ACSI_QUALIFICA)},
+    disciplineAcsi: ${JSON.stringify([...DEFAULT_ACSI_DISCIPLINE_ACSI])},
+    assicurazioneAcsi: ${JSON.stringify(DEFAULT_ACSI_ASSICURAZIONE)},
+  };
+
+  const withFixedDefaults = (raw) => {
+    const src = raw || {};
+    const disc = Array.isArray(src.disciplineAcsi)
+      ? src.disciplineAcsi.map((s) => String(s || '').trim()).filter(Boolean)
+      : [];
+    return {
+      ...src,
+      senzaCfItaliano: typeof src.senzaCfItaliano === 'boolean' ? src.senzaCfItaliano : FIXED_DEFAULTS.senzaCfItaliano,
+      personaConDisabilita: typeof src.personaConDisabilita === 'boolean' ? src.personaConDisabilita : FIXED_DEFAULTS.personaConDisabilita,
+      qualificaAcsi: String(src.qualificaAcsi || '').trim() || FIXED_DEFAULTS.qualificaAcsi,
+      disciplineAcsi: disc.length > 0 ? disc : FIXED_DEFAULTS.disciplineAcsi.slice(),
+      assicurazioneAcsi: String(src.assicurazioneAcsi || '').trim() || FIXED_DEFAULTS.assicurazioneAcsi,
+    };
+  };
+
+  const isPhonePrefixSelect = (el, hint) => {
+    if (el.tagName !== 'SELECT') return false;
+    if (hint.includes('prefiss')) return true;
+    return [...el.options].some((o) => {
+      const txt = String(o.textContent || o.value || '').trim();
+      return norm(txt).includes('39 italy') || /^\\+39\\b/.test(txt);
+    });
+  };
+
+  const fillAcsiFields = (rawData) => {
+    if (!rawData) return;
+    const data = withFixedDefaults(rawData);
     suppressUntil = Date.now() + 700;
+    const phoneParts = splitPhone(data.telefono);
     const fields = document.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select');
     for (const el of fields) {
       const hint = getHint(el);
-      if (!hint) continue;
+      if (!hint && !isPhonePrefixSelect(el, '')) continue;
+      if (isPhonePrefixSelect(el, hint)) {
+        setNativeSelect(el, phoneParts.prefix || '+39');
+        continue;
+      }
       if ((hint.includes('cognome') || hint.includes('surname')) && data.cognome) setNativeValue(el, data.cognome);
       else if ((hint.includes('nome') || hint.includes('first name')) && !hint.includes('cognome') && data.nome) setNativeValue(el, data.nome);
-      else if ((hint.includes('codice fiscale') || hint.includes('taxcode') || hint === 'cf') && data.cf) setNativeValue(el, data.cf);
+      else if ((hint.includes('codice fiscale') || hint.includes('taxcode') || hint === 'cf') && !hint.includes('senza') && data.cf) setNativeValue(el, data.cf);
       else if ((hint.includes('email') || hint.includes('mail')) && data.email) setNativeValue(el, data.email);
-      else if ((hint.includes('cellulare') || hint.includes('telefono') || hint.includes('mobile') || hint.includes('phone')) && data.telefono) setNativeValue(el, data.telefono);
+      else if ((hint.includes('cellulare') || hint.includes('telefono') || hint.includes('mobile') || hint.includes('phone')) && data.telefono) {
+        const hasPrefixSelect = Boolean(el.closest('.form-group, .row, .input-group, div')?.querySelector('select'));
+        setNativeValue(el, hasPrefixSelect ? phoneParts.local : data.telefono);
+      }
       else if ((hint.includes('data di nascita') || hint.includes('data nascita')) && data.dataNascita) setNativeValue(el, data.dataNascita);
+      else if ((hint.includes('certificato medico') || hint.includes('emissione certificato')) && data.dataCertificatoMedico) setNativeValue(el, data.dataCertificatoMedico);
+      else if (hint.includes('qualifica') && data.qualificaAcsi) setNativeSelect(el, data.qualificaAcsi);
+      else if ((hint.includes('discipline acsi') || hint.includes('disciplina acsi')) && Array.isArray(data.disciplineAcsi) && data.disciplineAcsi.length > 0) setNativeSelect(el, data.disciplineAcsi);
+      else if ((hint.includes('discipline coni') || hint.includes('disciplina coni')) && Array.isArray(data.disciplineConi) && data.disciplineConi.length > 0) setNativeSelect(el, data.disciplineConi);
+      else if ((hint.includes('assicurazione') || hint.includes('polizza')) && data.assicurazioneAcsi) setNativeSelect(el, data.assicurazioneAcsi);
+      else if (el.tagName === 'SELECT' && hint.includes('tessera') && !hint.includes('numero') && !hint.includes('altra') && data.tipoTesseraAcsi) setNativeSelect(el, data.tipoTesseraAcsi);
     }
-    const desiredConsents = {
+    const desiredRadios = {
+      senzaCfItaliano: toBoolChoice(data.senzaCfItaliano),
+      personaConDisabilita: toBoolChoice(data.personaConDisabilita),
       consenso24: toBoolChoice(data.consenso24),
       consenso25: toBoolChoice(data.consenso25),
       autorizzazioneImmagine: toBoolChoice(data.autorizzazioneImmagine),
@@ -1589,7 +1935,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const topic = radioTopic(r);
       const choice = radioChoice(r);
       if (!topic || !choice) continue;
-      if (desiredConsents[topic] && desiredConsents[topic] === choice) {
+      if (desiredRadios[topic] && desiredRadios[topic] === choice) {
         selectRadio(r);
       }
     }
@@ -1599,7 +1945,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const pushFromAcsi = () => {
       if (Date.now() < suppressUntil) return;
       const data = readAcsiFields();
-      if (!data.cognome && !data.nome && !data.cf && !data.email && !data.telefono && !data.consenso24 && !data.consenso25 && !data.autorizzazioneImmagine) return;
+      const hasAny =
+        data.cognome ||
+        data.nome ||
+        data.cf ||
+        data.email ||
+        data.telefono ||
+        data.senzaCfItaliano ||
+        data.tipoTesseraAcsi ||
+        data.personaConDisabilita ||
+        data.dataCertificatoMedico ||
+        data.qualificaAcsi ||
+        data.disciplineAcsi.length > 0 ||
+        data.disciplineConi.length > 0 ||
+        data.assicurazioneAcsi ||
+        data.consenso24 ||
+        data.consenso25 ||
+        data.autorizzazioneImmagine;
+      if (!hasAny) return;
       const fp = fingerprint(data);
       if (fp === lastFingerprint) return;
       lastFingerprint = fp;
@@ -1670,8 +2033,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   </style>
 </head>
 <body>
-  <h1>APS DIS_ASTER ↔ ACSI</h1>
-  <p>Sincronizza automaticamente i campi tra ACSI Online e il modulo tesseramento.</p>
+  <h1>APS DIS_ASTER ↔ ACSI <span style="font-size:11px;color:#a1a1aa;font-weight:500;">v1.3.0</span></h1>
+  <p>Sincronizza automaticamente i campi tra ACSI Online e il modulo tesseramento (con valori fissi preimpostati).</p>
   <div class="card">
     <div class="row">
       <span>Sync automatica</span>
@@ -1688,20 +2051,45 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const popupJs = `const toggleEl = document.getElementById('toggleSync');
 const previewEl = document.getElementById('preview');
 
+const escHtml = (s) => String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
 function renderState() {
   chrome.storage.local.get(['syncEnabled', 'lastData'], (res) => {
     toggleEl.checked = res.syncEnabled !== false;
     if (res.lastData) {
-      const d = res.lastData;
+      const raw = res.lastData;
+      const discAcsi = Array.isArray(raw.disciplineAcsi)
+        ? raw.disciplineAcsi.map((s) => String(s || '').trim()).filter(Boolean)
+        : [];
+      const d = {
+        ...raw,
+        senzaCfItaliano: Boolean(raw.senzaCfItaliano),
+        personaConDisabilita: Boolean(raw.personaConDisabilita),
+        qualificaAcsi: String(raw.qualificaAcsi || '').trim() || ${JSON.stringify(DEFAULT_ACSI_QUALIFICA)},
+        disciplineAcsi: discAcsi.length > 0 ? discAcsi : ${JSON.stringify([...DEFAULT_ACSI_DISCIPLINE_ACSI])},
+        assicurazioneAcsi: String(raw.assicurazioneAcsi || '').trim() || ${JSON.stringify(DEFAULT_ACSI_ASSICURAZIONE)},
+      };
+      const flags = [
+        'Senza CF IT: ' + (d.senzaCfItaliano ? 'Sì' : 'No'),
+        'Disabilità: ' + (d.personaConDisabilita ? 'Sì' : 'No'),
+        d.tipoTesseraAcsi ? 'Tessera: ' + d.tipoTesseraAcsi : '',
+        'Qualifica: ' + d.qualificaAcsi,
+        d.dataCertificatoMedico ? 'Cert.: ' + d.dataCertificatoMedico : '',
+        'ACSI: ' + d.disciplineAcsi.join(', '),
+        Array.isArray(d.disciplineConi) && d.disciplineConi.length ? 'CONI: ' + d.disciplineConi.join(', ') : '',
+        'Assic.: ' + d.assicurazioneAcsi,
+      ].filter(Boolean);
       const c24 = d.consenso24 ? (d.consenso24.startsWith('Presto') ? '2.4: Sì' : '2.4: No') : '';
       const c25 = d.consenso25 ? (d.consenso25.startsWith('Presto') ? '2.5: Sì' : '2.5: No') : '';
       const img = d.autorizzazioneImmagine ? (d.autorizzazioneImmagine === 'Autorizzo' ? 'Img: Sì' : 'Img: No') : '';
       const choices = [c24, c25, img].filter(Boolean).join(' · ');
+      const telDisplay = d.telefono ? d.telefono : 'Pref.: +39';
       previewEl.innerHTML =
-        '<strong>' + (d.cognome || '') + ' ' + (d.nome || '') + '</strong><br/>' +
-        '<span class="mono">' + (d.cf || 'CF mancante') + '</span><br/>' +
-        '<span>' + (d.email || '') + (d.telefono ? ' · ' + d.telefono : '') + '</span>' +
-        (choices ? '<br/><span class="mono">' + choices + '</span>' : '');
+        '<strong>' + escHtml(d.cognome) + ' ' + escHtml(d.nome) + '</strong><br/>' +
+        '<span class="mono">' + escHtml(d.cf || (d.senzaCfItaliano ? 'Senza CF italiano' : 'CF mancante')) + '</span><br/>' +
+        '<span>' + escHtml(d.email) + (d.email ? ' · ' : '') + escHtml(telDisplay) + '</span>' +
+        (flags.length ? '<br/><span class="mono">' + escHtml(flags.join(' · ')) + '</span>' : '') +
+        (choices ? '<br/><span class="mono">' + escHtml(choices) + '</span>' : '');
     }
   });
 }

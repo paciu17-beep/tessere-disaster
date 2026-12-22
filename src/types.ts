@@ -36,6 +36,14 @@ export interface Socio {
   numeroTessera?: string;
   dataCessazione?: string;
   causaCessazione?: string;
+  senzaCfItaliano?: boolean;
+  tipoTesseraAcsi?: string;
+  personaConDisabilita?: boolean;
+  dataCertificatoMedico?: string;
+  qualificaAcsi?: string;
+  disciplineAcsi?: string[];
+  disciplineConi?: string[];
+  assicurazioneAcsi?: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -62,6 +70,14 @@ export interface SocioFormState {
   numeroTessera: string;
   dataCessazione: string;
   causaCessazione: string;
+  senzaCfItaliano: boolean;
+  tipoTesseraAcsi: string;
+  personaConDisabilita: boolean;
+  dataCertificatoMedico: string;
+  qualificaAcsi: string;
+  disciplineAcsi: string[];
+  disciplineConi: string[];
+  assicurazioneAcsi: string;
 }
 
 export interface ImportedRowPreview {

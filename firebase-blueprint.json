@@ -160,6 +160,42 @@
           "description": "Causa di cessazione (es. Dimissioni volontarie, Morosità, Esclusione).",
           "maxLength": 120
         },
+        "senzaCfItaliano": {
+          "type": "boolean",
+          "description": "Indica se il tesserato è privo di codice fiscale italiano (default fisso false su invio pubblico; modificabile solo Admin)."
+        },
+        "tipoTesseraAcsi": {
+          "type": "string",
+          "description": "Tipologia tessera selezionata nel modulo ACSI Online (solo Admin).",
+          "maxLength": 80
+        },
+        "personaConDisabilita": {
+          "type": "boolean",
+          "description": "Indica se il tesserato è una persona con disabilità (default fisso false su invio pubblico; modificabile solo Admin)."
+        },
+        "dataCertificatoMedico": {
+          "type": "string",
+          "description": "Data di emissione del certificato medico (gg/mm/aaaa o aaaa-mm-gg, solo Admin).",
+          "maxLength": 20
+        },
+        "qualificaAcsi": {
+          "type": "string",
+          "description": "Qualifica selezionata nel modulo ACSI Online (default fisso 'Socio Ordinario' su invio pubblico; modificabile solo Admin).",
+          "maxLength": 80
+        },
+        "disciplineAcsi": {
+          "type": "array",
+          "description": "Elenco limitato (max 30) delle Discipline ACSI Praticate (default fisso ['Culturale Ricreativa'] su invio pubblico; modificabile solo Admin)."
+        },
+        "disciplineConi": {
+          "type": "array",
+          "description": "Elenco limitato (max 30) delle Discipline CONI Praticate (solo Admin)."
+        },
+        "assicurazioneAcsi": {
+          "type": "string",
+          "description": "Polizza assicurativa selezionata nel modulo ACSI Online (default fisso '101 - Culturale Ricreativa' su invio pubblico; modificabile solo Admin).",
+          "maxLength": 80
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",

@@ -22,7 +22,12 @@ import {
   parseAcsiJsonToRows,
   type AcsiSyncMemberData,
 } from '../utils/acsiBridge';
-import { normalizePhoneNumber } from '../utils/validation';
+import {
+  MAX_ACSI_DISCIPLINES_COUNT,
+  MAX_ACSI_FIELD_LENGTH,
+  MAX_DATE_STR_LENGTH,
+  normalizePhoneNumber,
+} from '../utils/validation';
 
 type AcsiModalTab = 'sync' | 'extractor' | 'import';
 
@@ -243,15 +248,58 @@ export function AcsiToolsModal({
     if (!onApplyToForm) return;
     try {
       const parsed = JSON.parse(pastedFormJson.trim()) as Record<string, unknown>;
+      const parseBoolField = (v: unknown): boolean | undefined => {
+        if (typeof v === 'boolean') return v;
+        if (typeof v === 'number') return v === 1;
+        const s = String(v ?? '').trim().toLowerCase();
+        if (!s) return undefined;
+        if (['true', '1', 'si', 'sì', 'yes'].includes(s)) return true;
+        if (['false', '0', 'no'].includes(s)) return false;
+        return undefined;
+      };
+      const parseStringArray = (v: unknown): string[] => {
+        if (Array.isArray(v)) {
+          return v
+            .map((item) => String(item || '').trim().slice(0, MAX_ACSI_FIELD_LENGTH))
+            .filter(Boolean)
+            .slice(0, MAX_ACSI_DISCIPLINES_COUNT);
+        }
+        const s = String(v ?? '').trim();
+        if (!s) return [];
+        return s
+          .split(',')
+          .map((item) => item.trim().slice(0, MAX_ACSI_FIELD_LENGTH))
+          .filter(Boolean)
+          .slice(0, MAX_ACSI_DISCIPLINES_COUNT);
+      };
+      const rawCertDate = String(parsed.dataCertificatoMedico || '').trim();
+      const isoCertMatch = rawCertDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      const cleanCertDate = (
+        isoCertMatch
+          ? `${isoCertMatch[3]}/${isoCertMatch[2]}/${isoCertMatch[1]}`
+          : rawCertDate
+      ).slice(0, MAX_DATE_STR_LENGTH);
       const rawC24 = String(parsed.consenso24 || '').trim();
       const rawC25 = String(parsed.consenso25 || '').trim();
       const rawImg = String(parsed.autorizzazioneImmagine || '').trim();
+      const senzaCf = parseBoolField(parsed.senzaCfItaliano);
+      const disab = parseBoolField(parsed.personaConDisabilita);
+      const discAcsi = parseStringArray(parsed.disciplineAcsi);
+      const discConi = parseStringArray(parsed.disciplineConi);
       const data: AcsiSyncMemberData = {
         cognome: String(parsed.cognome || parsed.surname || '').trim().toUpperCase(),
         nome: String(parsed.nome || parsed.name || '').trim().toUpperCase(),
         cf: String(parsed.cf || parsed.taxcode || '').trim().toUpperCase(),
         email: String(parsed.email || '').trim().toLowerCase(),
         telefono: normalizePhoneNumber(String(parsed.telefono || parsed.phone || parsed.cellulare || '')),
+        senzaCfItaliano: senzaCf,
+        tipoTesseraAcsi: String(parsed.tipoTesseraAcsi || '').trim().slice(0, MAX_ACSI_FIELD_LENGTH),
+        personaConDisabilita: disab,
+        dataCertificatoMedico: cleanCertDate,
+        qualificaAcsi: String(parsed.qualificaAcsi || '').trim().slice(0, MAX_ACSI_FIELD_LENGTH),
+        disciplineAcsi: discAcsi,
+        disciplineConi: discConi,
+        assicurazioneAcsi: String(parsed.assicurazioneAcsi || '').trim().slice(0, MAX_ACSI_FIELD_LENGTH),
         consenso24:
           rawC24 === 'Presto il consenso' || rawC24 === 'Non presto' ? rawC24 : '',
         consenso25:
@@ -263,6 +311,16 @@ export function AcsiToolsModal({
         !data.cognome &&
         !data.nome &&
         !data.cf &&
+        !data.email &&
+        !data.telefono &&
+        data.senzaCfItaliano === undefined &&
+        !data.tipoTesseraAcsi &&
+        data.personaConDisabilita === undefined &&
+        !data.dataCertificatoMedico &&
+        !data.qualificaAcsi &&
+        discAcsi.length === 0 &&
+        discConi.length === 0 &&
+        !data.assicurazioneAcsi &&
         !data.consenso24 &&
         !data.consenso25 &&
         !data.autorizzazioneImmagine
@@ -324,6 +382,14 @@ export function AcsiToolsModal({
       memberPayload.cf ||
       memberPayload.email ||
       memberPayload.telefono ||
+      memberPayload.senzaCfItaliano ||
+      memberPayload.tipoTesseraAcsi ||
+      memberPayload.personaConDisabilita ||
+      memberPayload.dataCertificatoMedico ||
+      memberPayload.qualificaAcsi ||
+      (memberPayload.disciplineAcsi && memberPayload.disciplineAcsi.length > 0) ||
+      (memberPayload.disciplineConi && memberPayload.disciplineConi.length > 0) ||
+      memberPayload.assicurazioneAcsi ||
       memberPayload.consenso24 ||
       memberPayload.consenso25 ||
       memberPayload.autorizzazioneImmagine
@@ -472,12 +538,13 @@ export function AcsiToolsModal({
               <div className="bg-[#13161c] border border-[#272b36] rounded-lg p-4 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
-                    <h3 className="font-semibold text-zinc-100 flex items-center gap-2">
+                    <h3 className="font-semibold text-zinc-100 flex items-center gap-2 flex-wrap">
                       <Chrome className="w-4 h-4 text-amber-400" />
-                      Estensione Chrome Bidirezionale (Desktop / ChromeOS Flex)
+                      <span>Estensione Chrome Bidirezionale (Desktop / ChromeOS Flex)</span>
+                      <span className="text-[11px] font-mono text-amber-300 font-medium">v1.3.0</span>
                     </h3>
                     <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
-                      Quando tieni aperti ACSI Online e questo modulo in due schede di Chrome, i campi (Cognome, Nome, Codice Fiscale, Email, Cellulare) e le scelte privacy/immagine (punto 2.4, 2.5 e immagine) si compilano automaticamente a vicenda mentre scrivi o spunti.
+                      Quando tieni aperti ACSI Online e questo modulo in due schede di Chrome, si sincronizzano automaticamente anagrafica (Cognome, Nome, Codice Fiscale, Email, Cellulare), i nuovi campi ACSI (Senza CF italiano, Tessera, Disabilità, Certificato medico, Qualifica, Discipline ACSI/CONI, Assicurazione) e le scelte privacy/immagine (2.4, 2.5 e immagine). Nella versione 1.3.0 sono già preimpostati anche i valori fissi (<strong>No</strong> senza CF italiano, <strong>No</strong> disabilità, <strong>+39</strong>, <strong>Socio Ordinario</strong>, <strong>Culturale Ricreativa</strong>, <strong>101 - Culturale Ricreativa</strong>).
                     </p>
                   </div>
                   <button
@@ -491,18 +558,18 @@ export function AcsiToolsModal({
                     ) : (
                       <Download className="w-4 h-4" />
                     )}
-                    Scarica Estensione Chrome (.zip)
+                    Scarica Estensione Chrome v1.3.0 (.zip)
                   </button>
                 </div>
 
                 <ol className="text-xs text-zinc-300 space-y-1 list-decimal list-inside pt-2 border-t border-[#272b36]">
-                  <li>Estrai lo ZIP scaricato sul computer (su ChromeOS Flex copiane la cartella in Download).</li>
+                  <li>Estrai lo ZIP scaricato sul computer (se l&apos;avevi già installata, sovrascrivi i file nella stessa cartella).</li>
                   <li>
                     Apri <span className="font-mono text-amber-300">chrome://extensions</span> e attiva{' '}
                     <strong>Modalità sviluppatore</strong> in alto a destra.
                   </li>
                   <li>
-                    Clicca <strong>Carica estensione non pacchettizzata</strong> e seleziona la cartella estratta.
+                    Clicca <strong>Carica estensione non pacchettizzata</strong> (o l&apos;icona <strong>Ricarica</strong> se era già installata) e verifica la versione <strong>1.3.0</strong>.
                   </li>
                 </ol>
               </div>

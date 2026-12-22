@@ -77,12 +77,25 @@ service cloud.firestore {
         (val == '' || val.matches('^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$'));
     }
 
+    function isValidStringList(val, maxItems) {
+      return val is list &&
+        val.size() <= maxItems &&
+        (val.size() == 0 || (val[0] is string && val[0].size() <= 80));
+    }
+
     function isValidSocio(data) {
       return data is map &&
         data.cognome is string && data.cognome.size() >= 1 && data.cognome.size() <= 80 &&
         data.nome is string && data.nome.size() >= 1 && data.nome.size() <= 80 &&
-        data.cf is string && data.cf.size() == 16 &&
-        data.cf.matches('^[A-Z]{6}[0-9LMNPQRSTUV]{2}[ABCDEHLMPRST][0-9LMNPQRSTUV]{2}[A-Z][0-9LMNPQRSTUV]{3}[A-Z]$') &&
+        data.cf is string && (
+          (data.cf.size() == 16 &&
+           data.cf.matches('^[A-Z]{6}[0-9LMNPQRSTUV]{2}[ABCDEHLMPRST][0-9LMNPQRSTUV]{2}[A-Z][0-9LMNPQRSTUV]{3}[A-Z]$')) ||
+          (isAdmin() &&
+           ('senzaCfItaliano' in data) &&
+           data.senzaCfItaliano == true &&
+           data.cf.size() <= 40 &&
+           (data.cf == '' || data.cf.matches('^[A-Z0-9-]{1,40}$')))
+        ) &&
         isValidEmail(data.email) &&
         data.telefono is string && data.telefono.size() <= 25 &&
         ((isAdmin() && data.telefono == '') ||
@@ -113,6 +126,14 @@ service cloud.firestore {
         (!('numeroTessera' in data) || (data.numeroTessera is string && data.numeroTessera.size() <= 40)) &&
         (!('dataCessazione' in data) || (data.dataCessazione is string && data.dataCessazione.size() <= 20)) &&
         (!('causaCessazione' in data) || (data.causaCessazione is string && data.causaCessazione.size() <= 120)) &&
+        (!('senzaCfItaliano' in data) || data.senzaCfItaliano is bool) &&
+        (!('tipoTesseraAcsi' in data) || (data.tipoTesseraAcsi is string && data.tipoTesseraAcsi.size() <= 80)) &&
+        (!('personaConDisabilita' in data) || data.personaConDisabilita is bool) &&
+        (!('dataCertificatoMedico' in data) || (data.dataCertificatoMedico is string && data.dataCertificatoMedico.size() <= 20)) &&
+        (!('qualificaAcsi' in data) || (data.qualificaAcsi is string && data.qualificaAcsi.size() <= 80)) &&
+        (!('disciplineAcsi' in data) || isValidStringList(data.disciplineAcsi, 30)) &&
+        (!('disciplineConi' in data) || isValidStringList(data.disciplineConi, 30)) &&
+        (!('assicurazioneAcsi' in data) || (data.assicurazioneAcsi is string && data.assicurazioneAcsi.size() <= 80)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -150,6 +171,11 @@ service cloud.firestore {
           'dataNascita',
           'luogoNascita',
           'residenza',
+          'senzaCfItaliano',
+          'personaConDisabilita',
+          'qualificaAcsi',
+          'disciplineAcsi',
+          'assicurazioneAcsi',
           'createdAt',
           'updatedAt'
         ]) || (
@@ -186,6 +212,14 @@ service cloud.firestore {
             'numeroRicevuta',
             'tesseraQrImage',
             'tesseraQrText',
+            'senzaCfItaliano',
+            'tipoTesseraAcsi',
+            'personaConDisabilita',
+            'dataCertificatoMedico',
+            'qualificaAcsi',
+            'disciplineAcsi',
+            'disciplineConi',
+            'assicurazioneAcsi',
             'createdAt',
             'updatedAt'
           ])
@@ -242,6 +276,18 @@ service cloud.firestore {
         );
     }
 
+    function isValidPublicAcsiDefaults(data) {
+      return (!('senzaCfItaliano' in data) || data.senzaCfItaliano == false) &&
+        (!('personaConDisabilita' in data) || data.personaConDisabilita == false) &&
+        (!('qualificaAcsi' in data) || data.qualificaAcsi == 'Socio Ordinario') &&
+        (!('disciplineAcsi' in data) || (
+          data.disciplineAcsi is list &&
+          data.disciplineAcsi.size() == 1 &&
+          data.disciplineAcsi[0] == 'Culturale Ricreativa'
+        )) &&
+        (!('assicurazioneAcsi' in data) || data.assicurazioneAcsi == '101 - Culturale Ricreativa');
+    }
+
     match /soci/{socioId} {
       // PII Isolation: Only admins or verified personal member owners (never anonymous or shared-access accounts) can read
       allow get: if isValidId(socioId) && (isAdmin() || isSocioOwner());
@@ -251,6 +297,7 @@ service cloud.firestore {
 
       // Create: Verified Google user or alternative-access member submitting their own registration
       // Shared access email (iscrittidisaster@gmail.com) is strictly rejected from being persisted as a member email by non-admins
+      // Non-admins may only omit or set the exact fixed safe ACSI default values
       allow create: if canSubmitSocio() &&
         isValidId(socioId) &&
         hasExactSocioKeys(incoming()) &&
@@ -258,7 +305,10 @@ service cloud.firestore {
         incoming().submittedByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        (isAdmin() || incoming().email.lower() != 'iscrittidisaster@gmail.com');
+        (isAdmin() || (
+          incoming().email.lower() != 'iscrittidisaster@gmail.com' &&
+          isValidPublicAcsiDefaults(incoming())
+        ));
 
       // Update: Strictly admins, preserving immutable ownership, legal consents & creation timestamp
       allow update: if isAdmin() &&
@@ -298,6 +348,14 @@ service cloud.firestore {
           'numeroTessera',
           'dataCessazione',
           'causaCessazione',
+          'senzaCfItaliano',
+          'tipoTesseraAcsi',
+          'personaConDisabilita',
+          'dataCertificatoMedico',
+          'qualificaAcsi',
+          'disciplineAcsi',
+          'disciplineConi',
+          'assicurazioneAcsi',
           'updatedAt'
         ]);
 

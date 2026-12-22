@@ -13,9 +13,11 @@ import {
   ArrowRight,
   Calendar,
   CheckCircle2,
+  ChevronDown,
   Chrome,
   ExternalLink,
   FileText,
+  IdCard,
   Loader2,
   LogIn,
   Mail,
@@ -48,10 +50,16 @@ import {
 import { formatItalianDate, parseItalianDate } from '../utils/membershipExpiry';
 import {
   CF_LENGTH,
+  DEFAULT_ACSI_ASSICURAZIONE,
+  DEFAULT_ACSI_DISCIPLINE_ACSI,
+  DEFAULT_ACSI_QUALIFICA,
   isIssuedAcsiCardNumber,
+  MAX_ACSI_DISCIPLINES_COUNT,
+  MAX_ACSI_FIELD_LENGTH,
   MAX_DATE_STR_LENGTH,
   MAX_DELIBERA_LENGTH,
   MAX_EMAIL_LENGTH,
+  MAX_FOREIGN_CF_LENGTH,
   MAX_NAME_LENGTH,
   MAX_PHONE_LENGTH,
   MAX_TESSERA_NUM_LENGTH,
@@ -82,6 +90,67 @@ interface SocioFormProps {
 const ACSI_PRIVACY_INFORMATIVA_URL =
   'https://acsi.it/wp-content/uploads/documenti/INFORMATIVA_SUL_TRATTAMENTO_DEI_DATI_PERSONALI.pdf';
 
+const ACSI_TESSERA_OPTIONS = [
+  'Culturale Ricreativa',
+  'Ordinaria',
+  'Socio',
+  'Atleta',
+  'Volontario',
+  'Dirigente',
+];
+
+const ACSI_QUALIFICA_OPTIONS = [
+  'Socio Ordinario',
+  'Volontario',
+  'Dirigente',
+  'Presidente',
+  'Vice Presidente',
+  'Consigliere',
+  'Segretario',
+  'Tesoriere',
+  'Atleta',
+  'Tecnico',
+  'Istruttore',
+  'Operatore',
+];
+
+const ACSI_DISCIPLINE_ACSI_OPTIONS = [
+  'Culturale Ricreativa',
+  'Attività ricreativa',
+  'Musica e Spettacolo',
+  'Arti e Cultura',
+  'Attività Sociali e APS',
+  'Giochi e Tempo Libero',
+  'Sport vari',
+];
+
+const ACSI_DISCIPLINE_CONI_OPTIONS = [
+  'Attività ginnico-motorie',
+  'Attività ricreativa e culturale',
+  'Danza sportiva',
+  'Fitness e wellness',
+  'Sport vari',
+];
+
+const ACSI_ASSICURAZIONE_OPTIONS = [
+  '101 - Culturale Ricreativa',
+  'Base',
+  'Integrativa',
+  'Superintegrativa',
+];
+
+const ACSI_PHONE_PREFIX_OPTIONS = [
+  { code: '+39', label: '+39 - Italy' },
+  { code: '+41', label: '+41 - Switzerland' },
+  { code: '+33', label: '+33 - France' },
+  { code: '+49', label: '+49 - Germany' },
+  { code: '+44', label: '+44 - United Kingdom' },
+  { code: '+34', label: '+34 - Spain' },
+  { code: '+43', label: '+43 - Austria' },
+  { code: '+31', label: '+31 - Netherlands' },
+  { code: '+32', label: '+32 - Belgium' },
+];
+
 const EMPTY_FORM: SocioFormState = {
   cognome: '',
   nome: '',
@@ -104,6 +173,14 @@ const EMPTY_FORM: SocioFormState = {
   numeroTessera: '',
   dataCessazione: '',
   causaCessazione: '',
+  senzaCfItaliano: false,
+  tipoTesseraAcsi: '',
+  personaConDisabilita: false,
+  dataCertificatoMedico: '',
+  qualificaAcsi: DEFAULT_ACSI_QUALIFICA,
+  disciplineAcsi: [...DEFAULT_ACSI_DISCIPLINE_ACSI],
+  disciplineConi: [],
+  assicurazioneAcsi: DEFAULT_ACSI_ASSICURAZIONE,
 };
 
 function getLinkedGoogleEmail(user: User | null, isAdmin: boolean): string {
@@ -141,6 +218,34 @@ function formatPhoneWithPrefix39(rawInput: string): string {
     .replace(/^\s+/, '');
   if (!stripped) return '';
   return `+39 ${stripped}`.slice(0, MAX_PHONE_LENGTH);
+}
+
+function splitPhonePrefix(tel: string): { prefix: string; local: string } {
+  const trimmed = tel.trim();
+  if (!trimmed) return { prefix: '+39', local: '' };
+  for (const opt of ACSI_PHONE_PREFIX_OPTIONS) {
+    if (trimmed === opt.code) return { prefix: opt.code, local: '' };
+    if (trimmed.startsWith(`${opt.code} `)) {
+      return { prefix: opt.code, local: trimmed.slice(opt.code.length + 1) };
+    }
+    if (trimmed.startsWith(opt.code)) {
+      return { prefix: opt.code, local: trimmed.slice(opt.code.length).trim() };
+    }
+  }
+  if (trimmed.startsWith('+')) {
+    const m = trimmed.match(/^(\+\d{1,4})\s*(.*)$/);
+    if (m) return { prefix: m[1], local: m[2] };
+  }
+  return { prefix: '+39', local: extractItalianLocalPhone(trimmed) };
+}
+
+function joinPhonePrefix(prefix: string, localRaw: string): string {
+  const local = localRaw.replace(/^\s+/, '');
+  if (!local) return '';
+  if (prefix === '+39') {
+    return formatPhoneWithPrefix39(local);
+  }
+  return `${prefix} ${local}`.slice(0, MAX_PHONE_LENGTH);
 }
 
 function formatBirthDateAuto(raw: string, prev: string): string {
@@ -253,6 +358,9 @@ export function SocioForm({
   const cfAutoComputedRef = useRef(false);
   const [acsiSyncModalOpen, setAcsiSyncModalOpen] = useState(false);
   const suppressAcsiBroadcastUntilRef = useRef(0);
+  const [showCfCalculator, setShowCfCalculator] = useState(false);
+  const [phonePrefix, setPhonePrefix] = useState('+39');
+  const [openMultiDropdown, setOpenMultiDropdown] = useState<'acsi' | 'coni' | null>(null);
 
   const [editingFee, setEditingFee] = useState(false);
   const [draftYear, setDraftYear] = useState(
@@ -344,12 +452,19 @@ export function SocioForm({
     };
   }, [quickSearchQuery, effectiveQuickSoci]);
 
-  const cfCleaned = form.cf.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const cfCleaned = form.senzaCfItaliano
+    ? form.cf.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '')
+    : form.cf.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
   const liveCfError =
-    cfCleaned.length === CF_LENGTH || (cfTouched && cfCleaned.length > 0)
+    isAdmin && form.senzaCfItaliano
+      ? null
+      : cfCleaned.length === CF_LENGTH || (cfTouched && cfCleaned.length > 0)
       ? validateCodiceFiscale(cfCleaned)
       : null;
-  const isCfValid = cfCleaned.length === CF_LENGTH && !validateCodiceFiscale(cfCleaned);
+  const isCfValid =
+    !(isAdmin && form.senzaCfItaliano) &&
+    cfCleaned.length === CF_LENGTH &&
+    !validateCodiceFiscale(cfCleaned);
   const decodedFromCf = useMemo(
     () => (isCfValid ? decodeCodiceFiscale(cfCleaned) : null),
     [isCfValid, cfCleaned]
@@ -424,6 +539,9 @@ export function SocioForm({
       setGenderInput('');
       setBirthPlaceInput('');
       setShowComuneSuggestions(false);
+      setShowCfCalculator(false);
+      setPhonePrefix('+39');
+      setOpenMultiDropdown(null);
       cfAutoComputedRef.current = false;
       setErrors({});
       setCfTouched(false);
@@ -439,12 +557,13 @@ export function SocioForm({
 
   useEffect(() => {
     if (editingSocio) {
+      const normalizedTel = normalizePhoneNumber(editingSocio.telefono || '');
       setForm({
         cognome: editingSocio.cognome || '',
         nome: editingSocio.nome || '',
         cf: editingSocio.cf || '',
         email: editingSocio.email || '',
-        telefono: normalizePhoneNumber(editingSocio.telefono || ''),
+        telefono: normalizedTel,
         consenso24: editingSocio.consenso24 || '',
         consenso25: editingSocio.consenso25 || '',
         autorizzazioneImmagine: editingSocio.autorizzazioneImmagine || '',
@@ -465,12 +584,30 @@ export function SocioForm({
         numeroTessera: editingSocio.numeroTessera || '',
         dataCessazione: editingSocio.dataCessazione || '',
         causaCessazione: editingSocio.causaCessazione || '',
+        senzaCfItaliano: Boolean(editingSocio.senzaCfItaliano),
+        tipoTesseraAcsi: editingSocio.tipoTesseraAcsi || '',
+        personaConDisabilita: Boolean(editingSocio.personaConDisabilita),
+        dataCertificatoMedico: editingSocio.dataCertificatoMedico || '',
+        qualificaAcsi: editingSocio.qualificaAcsi || DEFAULT_ACSI_QUALIFICA,
+        disciplineAcsi:
+          Array.isArray(editingSocio.disciplineAcsi) &&
+          editingSocio.disciplineAcsi.length > 0
+            ? editingSocio.disciplineAcsi
+            : [...DEFAULT_ACSI_DISCIPLINE_ACSI],
+        disciplineConi: Array.isArray(editingSocio.disciplineConi)
+          ? editingSocio.disciplineConi
+          : [],
+        assicurazioneAcsi:
+          editingSocio.assicurazioneAcsi || DEFAULT_ACSI_ASSICURAZIONE,
       });
+      setPhonePrefix(splitPhonePrefix(normalizedTel).prefix);
       const decoded = decodeCodiceFiscale(editingSocio.cf || '');
       setBirthDateInput(decoded?.dataNascita || editingSocio.dataNascita || '');
       setGenderInput(decoded?.sesso || '');
       setBirthPlaceInput(decoded?.luogoNascita || editingSocio.luogoNascita || '');
       setShowComuneSuggestions(false);
+      setShowCfCalculator(false);
+      setOpenMultiDropdown(null);
       cfAutoComputedRef.current = false;
       setErrors({});
       setCfTouched(false);
@@ -543,19 +680,74 @@ export function SocioForm({
 
   const applyAcsiDataToForm = (data: AcsiSyncMemberData) => {
     suppressAcsiBroadcastUntilRef.current = Date.now() + 700;
+    const isForeign =
+      typeof data.senzaCfItaliano === 'boolean'
+        ? data.senzaCfItaliano
+        : form.senzaCfItaliano;
     const cleanCf = (data.cf || '')
       .trim()
       .toUpperCase()
-      .replace(/[^A-Z0-9]/g, '')
-      .slice(0, CF_LENGTH);
+      .replace(isForeign ? /[^A-Z0-9-]/g : /[^A-Z0-9]/g, '')
+      .slice(0, isForeign ? MAX_FOREIGN_CF_LENGTH : CF_LENGTH);
+    const normalizedTel = data.telefono ? normalizePhoneNumber(data.telefono) : '';
+    const cleanCertDate = (() => {
+      const raw = (data.dataCertificatoMedico || '').trim();
+      if (!raw) return '';
+      const iso = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      return (iso ? `${iso[3]}/${iso[2]}/${iso[1]}` : raw).slice(
+        0,
+        MAX_DATE_STR_LENGTH
+      );
+    })();
+    const cleanList = (arr?: string[]) =>
+      Array.isArray(arr)
+        ? arr
+            .map((item) => String(item || '').trim().slice(0, MAX_ACSI_FIELD_LENGTH))
+            .filter(Boolean)
+            .slice(0, MAX_ACSI_DISCIPLINES_COUNT)
+        : undefined;
+    const nextDiscAcsi = cleanList(data.disciplineAcsi);
+    const nextDiscConi = cleanList(data.disciplineConi);
 
     setForm((prev) => ({
       ...prev,
-      cognome: data.cognome ? data.cognome.trim().toUpperCase().slice(0, MAX_NAME_LENGTH) : prev.cognome,
-      nome: data.nome ? data.nome.trim().toUpperCase().slice(0, MAX_NAME_LENGTH) : prev.nome,
+      cognome: data.cognome
+        ? data.cognome.trim().toUpperCase().slice(0, MAX_NAME_LENGTH)
+        : prev.cognome,
+      nome: data.nome
+        ? data.nome.trim().toUpperCase().slice(0, MAX_NAME_LENGTH)
+        : prev.nome,
       cf: cleanCf || prev.cf,
-      email: data.email ? data.email.trim().toLowerCase().slice(0, MAX_EMAIL_LENGTH) : prev.email,
-      telefono: data.telefono ? normalizePhoneNumber(data.telefono) : prev.telefono,
+      email: data.email
+        ? data.email.trim().toLowerCase().slice(0, MAX_EMAIL_LENGTH)
+        : prev.email,
+      telefono: normalizedTel || prev.telefono,
+      senzaCfItaliano:
+        typeof data.senzaCfItaliano === 'boolean'
+          ? data.senzaCfItaliano
+          : prev.senzaCfItaliano,
+      tipoTesseraAcsi: data.tipoTesseraAcsi
+        ? data.tipoTesseraAcsi.trim().slice(0, MAX_ACSI_FIELD_LENGTH)
+        : prev.tipoTesseraAcsi,
+      personaConDisabilita:
+        typeof data.personaConDisabilita === 'boolean'
+          ? data.personaConDisabilita
+          : prev.personaConDisabilita,
+      dataCertificatoMedico: cleanCertDate || prev.dataCertificatoMedico,
+      qualificaAcsi: data.qualificaAcsi
+        ? data.qualificaAcsi.trim().slice(0, MAX_ACSI_FIELD_LENGTH)
+        : prev.qualificaAcsi,
+      disciplineAcsi:
+        nextDiscAcsi && nextDiscAcsi.length > 0
+          ? nextDiscAcsi
+          : prev.disciplineAcsi,
+      disciplineConi:
+        nextDiscConi && nextDiscConi.length > 0
+          ? nextDiscConi
+          : prev.disciplineConi,
+      assicurazioneAcsi: data.assicurazioneAcsi
+        ? data.assicurazioneAcsi.trim().slice(0, MAX_ACSI_FIELD_LENGTH)
+        : prev.assicurazioneAcsi,
       consenso24:
         data.consenso24 === 'Presto il consenso' || data.consenso24 === 'Non presto'
           ? data.consenso24
@@ -571,7 +763,11 @@ export function SocioForm({
           : prev.autorizzazioneImmagine,
     }));
 
-    if (cleanCf.length === CF_LENGTH) {
+    if (normalizedTel) {
+      setPhonePrefix(splitPhonePrefix(normalizedTel).prefix);
+    }
+
+    if (!isForeign && cleanCf.length === CF_LENGTH) {
       const decoded = decodeCodiceFiscale(cleanCf);
       if (decoded) {
         setBirthDateInput(decoded.dataNascita);
@@ -607,6 +803,15 @@ export function SocioForm({
       !form.cf &&
       !form.email &&
       !form.telefono &&
+      !form.senzaCfItaliano &&
+      !form.tipoTesseraAcsi &&
+      !form.personaConDisabilita &&
+      !form.dataCertificatoMedico &&
+      form.qualificaAcsi === DEFAULT_ACSI_QUALIFICA &&
+      form.disciplineAcsi.length === DEFAULT_ACSI_DISCIPLINE_ACSI.length &&
+      form.disciplineAcsi.every((v, i) => v === DEFAULT_ACSI_DISCIPLINE_ACSI[i]) &&
+      form.disciplineConi.length === 0 &&
+      form.assicurazioneAcsi === DEFAULT_ACSI_ASSICURAZIONE &&
       form.consenso24 === EMPTY_FORM.consenso24 &&
       form.consenso25 === EMPTY_FORM.consenso25 &&
       form.autorizzazioneImmagine === EMPTY_FORM.autorizzazioneImmagine
@@ -629,6 +834,14 @@ export function SocioForm({
             dataNascita: birthDateInput || decodedFromCf?.dataNascita || '',
             luogoNascita: birthPlaceInput || decodedFromCf?.luogoNascita || '',
             sesso: genderInput || decodedFromCf?.sesso || '',
+            senzaCfItaliano: form.senzaCfItaliano,
+            tipoTesseraAcsi: form.tipoTesseraAcsi,
+            personaConDisabilita: form.personaConDisabilita,
+            dataCertificatoMedico: form.dataCertificatoMedico,
+            qualificaAcsi: form.qualificaAcsi,
+            disciplineAcsi: form.disciplineAcsi,
+            disciplineConi: form.disciplineConi,
+            assicurazioneAcsi: form.assicurazioneAcsi,
             consenso24: form.consenso24,
             consenso25: form.consenso25,
             autorizzazioneImmagine: form.autorizzazioneImmagine,
@@ -646,6 +859,14 @@ export function SocioForm({
     form.cf,
     form.email,
     form.telefono,
+    form.senzaCfItaliano,
+    form.tipoTesseraAcsi,
+    form.personaConDisabilita,
+    form.dataCertificatoMedico,
+    form.qualificaAcsi,
+    form.disciplineAcsi,
+    form.disciplineConi,
+    form.assicurazioneAcsi,
     form.consenso24,
     form.consenso25,
     form.autorizzazioneImmagine,
@@ -672,8 +893,9 @@ export function SocioForm({
     }
 
     const validationErrors = validateSocioForm(form, {
-      allowEmptyPhone: isAdmin && Boolean(editingSocio),
+      allowEmptyPhone: isAdmin,
       forbidSharedAccessEmail: !isAdmin,
+      allowForeignOrEmptyCf: isAdmin && form.senzaCfItaliano,
     });
     if (Object.keys(validationErrors).length > 0) {
       setErrors(validationErrors);
@@ -699,6 +921,19 @@ export function SocioForm({
       }
       normalizedRegDate = formatItalianDate(parsedReg);
     }
+
+    const adminAcsiFields = isAdmin
+      ? {
+          senzaCfItaliano: normalized.senzaCfItaliano,
+          tipoTesseraAcsi: normalized.tipoTesseraAcsi,
+          personaConDisabilita: normalized.personaConDisabilita,
+          dataCertificatoMedico: normalized.dataCertificatoMedico,
+          qualificaAcsi: normalized.qualificaAcsi,
+          disciplineAcsi: normalized.disciplineAcsi,
+          disciplineConi: normalized.disciplineConi,
+          assicurazioneAcsi: normalized.assicurazioneAcsi,
+        }
+      : {};
 
     try {
       if (editingSocio) {
@@ -756,6 +991,7 @@ export function SocioForm({
                 numeroTessera: normalized.numeroTessera,
                 dataCessazione: normalized.dataCessazione,
                 causaCessazione: normalized.causaCessazione,
+                ...adminAcsiFields,
               }
             : {}),
           updatedAt: serverTimestamp(),
@@ -792,6 +1028,7 @@ export function SocioForm({
                 numeroTessera: normalized.numeroTessera,
                 dataCessazione: normalized.dataCessazione,
                 causaCessazione: normalized.causaCessazione,
+                ...adminAcsiFields,
               }
             : {}),
           updatedAt: editingSocio.updatedAt,
@@ -802,6 +1039,14 @@ export function SocioForm({
           updatedSocio
         );
       } else {
+        const publicAcsiDefaults = {
+          senzaCfItaliano: false,
+          personaConDisabilita: false,
+          qualificaAcsi: DEFAULT_ACSI_QUALIFICA,
+          disciplineAcsi: [...DEFAULT_ACSI_DISCIPLINE_ACSI],
+          assicurazioneAcsi: DEFAULT_ACSI_ASSICURAZIONE,
+        };
+
         const createPayload = {
           cognome: normalized.cognome,
           nome: normalized.nome,
@@ -817,6 +1062,13 @@ export function SocioForm({
           accettoPrivacy: true,
           data_registrazione: todayFormatted,
           submittedByUid: user.uid,
+          ...(isAdmin
+            ? {
+                tesseraInBozza: form.tesseraInBozza,
+                tesseraFatta: form.tesseraFatta,
+                ...adminAcsiFields,
+              }
+            : publicAcsiDefaults),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
@@ -843,6 +1095,13 @@ export function SocioForm({
           accettoPrivacy: true,
           data_registrazione: createPayload.data_registrazione,
           submittedByUid: user.uid,
+          ...(isAdmin
+            ? {
+                tesseraInBozza: form.tesseraInBozza,
+                tesseraFatta: form.tesseraFatta,
+                ...adminAcsiFields,
+              }
+            : publicAcsiDefaults),
         };
 
         resetToCleanForm(false);
@@ -1207,11 +1466,19 @@ export function SocioForm({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#272b36]">
           <div className="space-y-0.5">
             <h2 className="text-lg font-semibold text-zinc-100">
-              {editingSocio ? 'Modifica Tesserato' : 'Dati del Socio'}
+              {editingSocio
+                ? 'Modifica Tesserato'
+                : isAdmin
+                ? 'Inserimento Tesserato'
+                : 'Dati del Socio'}
             </h2>
             <p className="text-xs text-zinc-400">
               {editingSocio
-                ? `${editingSocio.cognome} ${editingSocio.nome} · ${editingSocio.cf}`
+                ? `${editingSocio.cognome} ${editingSocio.nome}${
+                    editingSocio.cf ? ` · ${editingSocio.cf}` : ''
+                  }`
+                : isAdmin
+                ? 'Modulo admin conforme allo schema ACSI Online.'
                 : 'Compila tutti i campi obbligatori (*) per generare il modulo ACSI.'}
             </p>
           </div>
@@ -1316,8 +1583,8 @@ export function SocioForm({
           </div>
         ) : null}
 
-        <div role="form" aria-label="Modulo di tesseramento" className="space-y-5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        {(() => {
+          const cognomeField = (
             <div>
               <label
                 htmlFor={`f_${fieldScopeId}_1`}
@@ -1356,7 +1623,9 @@ export function SocioForm({
                 <p className="mt-1 text-xs text-red-400">{errors.cognome}</p>
               )}
             </div>
+          );
 
+          const nomeField = (
             <div>
               <label
                 htmlFor={`f_${fieldScopeId}_2`}
@@ -1395,9 +1664,9 @@ export function SocioForm({
                 <p className="mt-1 text-xs text-red-400">{errors.nome}</p>
               )}
             </div>
-          </div>
+          );
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          const cfField = (
             <div>
               <div className="flex items-center justify-between mb-1.5">
                 <label
@@ -1474,7 +1743,9 @@ export function SocioForm({
                 </p>
               )}
             </div>
+          );
 
+          const telefonoField = (
             <div>
               <label
                 htmlFor={`f_${fieldScopeId}_4`}
@@ -1547,9 +1818,9 @@ export function SocioForm({
                 <p className="mt-1 text-xs text-red-400">{errors.telefono}</p>
               )}
             </div>
-          </div>
+          );
 
-          <div className={`grid grid-cols-1 ${editingSocio && isAdmin ? 'sm:grid-cols-2' : ''} gap-4`}>
+          const emailField = (
             <div>
               <label
                 htmlFor={`f_${fieldScopeId}_5`}
@@ -1618,384 +1889,1166 @@ export function SocioForm({
                 </p>
               )}
             </div>
+          );
 
-            {editingSocio && isAdmin && (
-              <div>
-                <label
-                  htmlFor={`f_${fieldScopeId}_6`}
-                  className="block text-xs font-medium text-zinc-300 mb-1.5"
-                >
-                  Valida dal / Data registrazione (GG/MM/AAAA)
-                </label>
-                <input
-                  id={`f_${fieldScopeId}_6`}
-                  name={fieldName('f6')}
-                  type="text"
-                  autoComplete="one-time-code"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  data-lpignore="true"
-                  maxLength={MAX_DATE_STR_LENGTH}
-                  value={form.data_registrazione}
-                  onChange={(e) =>
-                    setForm((f) => ({ ...f, data_registrazione: e.target.value }))
-                  }
-                  placeholder="30/11/2026"
-                  className="w-full px-3.5 py-2.5 bg-[#0e1015] border border-[#2d3240] rounded-lg text-sm font-mono tabular-nums text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500 transition-colors"
-                />
-              </div>
-            )}
-          </div>
-
-          {/* Bidirectional Birth Data <-> Codice Fiscale Helper */}
-          <div className="bg-[#0e1015] border border-[#272b36] rounded-lg p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="text-xs font-medium text-zinc-200">
-                  Data e Luogo di nascita (sincronizzati con Codice Fiscale)
-                </div>
-                <p className="text-[11px] text-zinc-400 mt-0.5">
-                  Inserisci il Codice Fiscale per recuperarli in automatico, oppure compila questi campi per calcolare il Codice Fiscale.
-                </p>
-              </div>
-              {computedFromBirth &&
-                cfCleaned &&
-                computedFromBirth.cf !== cfCleaned && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      cfAutoComputedRef.current = true;
-                      setForm((f) => ({ ...f, cf: computedFromBirth.cf }));
-                      setErrors((prev) =>
-                        prev.cf ? { ...prev, cf: undefined } : prev
-                      );
-                    }}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold rounded transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    <RefreshCw className="w-3 h-3" />
-                    Aggiorna CF ({computedFromBirth.cf})
-                  </button>
-                )}
+          const dataRegField = editingSocio && isAdmin ? (
+            <div>
+              <label
+                htmlFor={`f_${fieldScopeId}_6`}
+                className="block text-xs font-medium text-zinc-300 mb-1.5"
+              >
+                Valida dal / Data registrazione (GG/MM/AAAA)
+              </label>
+              <input
+                id={`f_${fieldScopeId}_6`}
+                name={fieldName('f6')}
+                type="text"
+                autoComplete="one-time-code"
+                autoCorrect="off"
+                spellCheck={false}
+                data-lpignore="true"
+                maxLength={MAX_DATE_STR_LENGTH}
+                value={form.data_registrazione}
+                onChange={(e) =>
+                  setForm((f) => ({ ...f, data_registrazione: e.target.value }))
+                }
+                placeholder="30/11/2026"
+                className="w-full px-3.5 py-2.5 bg-[#0e1015] border border-[#2d3240] rounded-lg text-sm font-mono tabular-nums text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500 transition-colors"
+              />
             </div>
+          ) : null;
 
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-              <div className="sm:col-span-4">
-                <label
-                  htmlFor={`f_${fieldScopeId}_7`}
-                  className="block text-xs font-medium text-zinc-300 mb-1"
-                >
-                  Data di nascita
-                </label>
-                <div className="relative">
-                  <input
-                    id={`f_${fieldScopeId}_7`}
-                    name={fieldName('f7')}
-                    type="text"
-                    inputMode="numeric"
-                    {...armNoSuggestInput('f7')}
-                    maxLength={10}
-                    value={birthDateInput}
-                    onChange={(e) => {
-                      const formatted = formatBirthDateAuto(
-                        e.target.value,
-                        birthDateInput
-                      );
-                      setBirthDateInput(formatted);
-                      tryComputeCfFromBirth(
-                        form.cognome,
-                        form.nome,
-                        formatted,
-                        genderInput,
-                        birthPlaceInput
-                      );
-                    }}
-                    placeholder="GGMMAAAA (es. 01081985)"
-                    className={`w-full pl-3 pr-10 py-2 bg-[#171a21] border rounded-lg text-sm font-mono tabular-nums text-zinc-100 placeholder:text-zinc-500 focus:outline-none transition-colors ${
-                      birthDateInput.replace(/\D/g, '').length === 8 &&
-                      !parseBirthDateItalian(birthDateInput)
-                        ? 'border-red-500/70 focus:border-red-400'
-                        : 'border-[#2d3240] focus:border-amber-500'
-                    }`}
-                  />
-                  <div
-                    title="Scegli dal calendario"
-                    className="absolute inset-y-0 right-0 w-9 flex items-center justify-center text-zinc-400 hover:text-amber-400 transition-colors"
+          const birthFieldsBlock = (
+            <div className="bg-[#0e1015] border border-[#272b36] rounded-lg p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-medium text-zinc-200">
+                    Data e Luogo di nascita (sincronizzati con Codice Fiscale)
+                  </div>
+                  <p className="text-[11px] text-zinc-400 mt-0.5">
+                    {isAdmin
+                      ? 'Compila in ordine ACSI per calcolare il Codice Fiscale, oppure inserisci direttamente il CF per autocompilarli.'
+                      : 'Inserisci il Codice Fiscale per recuperarli in automatico, oppure compila questi campi per calcolare il Codice Fiscale.'}
+                  </p>
+                </div>
+                {computedFromBirth &&
+                  cfCleaned &&
+                  computedFromBirth.cf !== cfCleaned && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        cfAutoComputedRef.current = true;
+                        setForm((f) => ({ ...f, cf: computedFromBirth.cf }));
+                        setErrors((prev) =>
+                          prev.cf ? { ...prev, cf: undefined } : prev
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold rounded transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      Aggiorna CF ({computedFromBirth.cf})
+                    </button>
+                  )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                <div className="sm:col-span-4">
+                  <label
+                    htmlFor={`f_${fieldScopeId}_7`}
+                    className="block text-xs font-medium text-zinc-300 mb-1"
                   >
-                    <Calendar className="w-4 h-4 pointer-events-none" />
+                    Data di nascita
+                  </label>
+                  <div className="relative">
                     <input
-                      type="date"
-                      name={fieldName('f7p')}
-                      autoComplete="off"
-                      aria-label="Scegli data di nascita dal calendario"
-                      min="1900-01-01"
-                      max={new Date().toISOString().slice(0, 10)}
-                      value={toIsoBirthDate(birthDateInput)}
+                      id={`f_${fieldScopeId}_7`}
+                      name={fieldName('f7')}
+                      type="text"
+                      inputMode="numeric"
+                      {...armNoSuggestInput('f7')}
+                      maxLength={10}
+                      value={birthDateInput}
                       onChange={(e) => {
-                        const it = fromIsoBirthDate(e.target.value);
-                        if (!it) return;
-                        setBirthDateInput(it);
+                        const formatted = formatBirthDateAuto(
+                          e.target.value,
+                          birthDateInput
+                        );
+                        setBirthDateInput(formatted);
                         tryComputeCfFromBirth(
                           form.cognome,
                           form.nome,
-                          it,
+                          formatted,
                           genderInput,
                           birthPlaceInput
                         );
                       }}
-                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer [color-scheme:dark]"
+                      placeholder="GGMMAAAA (es. 01081985)"
+                      className={`w-full pl-3 pr-10 py-2 bg-[#171a21] border rounded-lg text-sm font-mono tabular-nums text-zinc-100 placeholder:text-zinc-500 focus:outline-none transition-colors ${
+                        birthDateInput.replace(/\D/g, '').length === 8 &&
+                        !parseBirthDateItalian(birthDateInput)
+                          ? 'border-red-500/70 focus:border-red-400'
+                          : 'border-[#2d3240] focus:border-amber-500'
+                      }`}
                     />
+                    <div
+                      title="Scegli dal calendario"
+                      className="absolute inset-y-0 right-0 w-9 flex items-center justify-center text-zinc-400 hover:text-amber-400 transition-colors"
+                    >
+                      <Calendar className="w-4 h-4 pointer-events-none" />
+                      <input
+                        type="date"
+                        name={fieldName('f7p')}
+                        autoComplete="off"
+                        aria-label="Scegli data di nascita dal calendario"
+                        min="1900-01-01"
+                        max={new Date().toISOString().slice(0, 10)}
+                        value={toIsoBirthDate(birthDateInput)}
+                        onChange={(e) => {
+                          const it = fromIsoBirthDate(e.target.value);
+                          if (!it) return;
+                          setBirthDateInput(it);
+                          tryComputeCfFromBirth(
+                            form.cognome,
+                            form.nome,
+                            it,
+                            genderInput,
+                            birthPlaceInput
+                          );
+                        }}
+                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer [color-scheme:dark]"
+                      />
+                    </div>
+                  </div>
+                  {birthDateInput.replace(/\D/g, '').length === 8 &&
+                    !parseBirthDateItalian(birthDateInput) && (
+                      <p className="mt-1 text-[11px] text-red-400">
+                        Data non valida (es. 01/08/1985)
+                      </p>
+                    )}
+                </div>
+
+                <div className="sm:col-span-2">
+                  <span className="block text-xs font-medium text-zinc-300 mb-1">
+                    Sesso
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(['M', 'F'] as const).map((sex) => (
+                      <button
+                        key={sex}
+                        type="button"
+                        aria-pressed={genderInput === sex}
+                        onClick={() => {
+                          setGenderInput(sex);
+                          tryComputeCfFromBirth(
+                            form.cognome,
+                            form.nome,
+                            birthDateInput,
+                            sex,
+                            birthPlaceInput
+                          );
+                        }}
+                        className={`py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                          genderInput === sex
+                            ? 'bg-amber-500 border-amber-500 text-zinc-950'
+                            : 'bg-[#171a21] border-[#2d3240] text-zinc-300 hover:border-zinc-500'
+                        }`}
+                      >
+                        {sex}
+                      </button>
+                    ))}
                   </div>
                 </div>
-                {birthDateInput.replace(/\D/g, '').length === 8 &&
-                  !parseBirthDateItalian(birthDateInput) && (
-                    <p className="mt-1 text-[11px] text-red-400">
-                      Data non valida (es. 01/08/1985)
-                    </p>
-                  )}
-              </div>
 
-              <div className="sm:col-span-2">
-                <span className="block text-xs font-medium text-zinc-300 mb-1">
-                  Sesso
-                </span>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {(['M', 'F'] as const).map((sex) => (
-                    <button
-                      key={sex}
-                      type="button"
-                      aria-pressed={genderInput === sex}
-                      onClick={() => {
-                        setGenderInput(sex);
+                <div className="sm:col-span-6 relative">
+                  <label
+                    htmlFor={`f_${fieldScopeId}_8`}
+                    className="block text-xs font-medium text-zinc-300 mb-1"
+                  >
+                    Luogo di nascita (Comune o Stato Estero)
+                  </label>
+                  <input
+                    id={`f_${fieldScopeId}_8`}
+                    name={fieldName('f8')}
+                    type="text"
+                    {...armNoSuggestInput('f8')}
+                    value={birthPlaceInput}
+                    onFocus={(e) => {
+                      unlockedFieldsRef.current.add('f8');
+                      if (e.currentTarget.readOnly) {
+                        e.currentTarget.readOnly = false;
+                      }
+                      setShowComuneSuggestions(true);
+                    }}
+                    onBlur={() => {
+                      setTimeout(() => setShowComuneSuggestions(false), 120);
+                    }}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setBirthPlaceInput(val);
+                      setShowComuneSuggestions(true);
+                      if (resolveComune(val)) {
                         tryComputeCfFromBirth(
                           form.cognome,
                           form.nome,
                           birthDateInput,
-                          sex,
-                          birthPlaceInput
+                          genderInput,
+                          val
                         );
-                      }}
-                      className={`py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
-                        genderInput === sex
-                          ? 'bg-amber-500 border-amber-500 text-zinc-950'
-                          : 'bg-[#171a21] border-[#2d3240] text-zinc-300 hover:border-zinc-500'
-                      }`}
+                      }
+                    }}
+                    placeholder="Es. Crema (CR) o Stato Estero"
+                    className="w-full px-3 py-2 bg-[#171a21] border border-[#2d3240] rounded-lg text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500 transition-colors"
+                  />
+
+                  {showComuneSuggestions && comuneSuggestions.length > 0 && (
+                    <ul
+                      role="listbox"
+                      aria-label="Suggerimenti comuni e stati esteri"
+                      className="absolute z-30 left-0 right-0 mt-1 max-h-52 overflow-y-auto bg-[#171a21] border border-[#2d3240] rounded-lg shadow-xl divide-y divide-[#272b36]"
                     >
-                      {sex}
-                    </button>
-                  ))}
+                      {comuneSuggestions.map((item) => {
+                        const display = formatComuneDisplay(item);
+                        return (
+                          <li key={`${item.cc}-${item.prov}-${item.nome}`}>
+                            <button
+                              type="button"
+                              onMouseDown={(ev) => {
+                                ev.preventDefault();
+                                setBirthPlaceInput(display);
+                                setShowComuneSuggestions(false);
+                                tryComputeCfFromBirth(
+                                  form.cognome,
+                                  form.nome,
+                                  birthDateInput,
+                                  genderInput,
+                                  display
+                                );
+                              }}
+                              className="w-full px-3 py-2 text-left text-xs text-zinc-200 hover:bg-zinc-800 flex items-center justify-between gap-2 cursor-pointer"
+                            >
+                              <span className="truncate">{display}</span>
+                              <span className="font-mono text-[11px] text-zinc-500 shrink-0">
+                                {item.cc}
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
                 </div>
               </div>
+            </div>
+          );
 
-              <div className="sm:col-span-6 relative">
-                <label
-                  htmlFor={`f_${fieldScopeId}_8`}
-                  className="block text-xs font-medium text-zinc-300 mb-1"
-                >
-                  Luogo di nascita (Comune o Stato Estero)
-                </label>
-                <input
-                  id={`f_${fieldScopeId}_8`}
-                  name={fieldName('f8')}
-                  type="text"
-                  {...armNoSuggestInput('f8')}
-                  value={birthPlaceInput}
-                  onFocus={(e) => {
-                    unlockedFieldsRef.current.add('f8');
-                    if (e.currentTarget.readOnly) {
-                      e.currentTarget.readOnly = false;
-                    }
-                    setShowComuneSuggestions(true);
-                  }}
-                  onBlur={() => {
-                    setTimeout(() => setShowComuneSuggestions(false), 120);
-                  }}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setBirthPlaceInput(val);
-                    setShowComuneSuggestions(true);
-                    if (resolveComune(val)) {
-                      tryComputeCfFromBirth(
-                        form.cognome,
-                        form.nome,
-                        birthDateInput,
-                        genderInput,
-                        val
-                      );
-                    }
-                  }}
-                  placeholder="Es. Crema (CR) o Stato Estero"
-                  className="w-full px-3 py-2 bg-[#171a21] border border-[#2d3240] rounded-lg text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500 transition-colors"
-                />
+          const toggleDiscipline = (kind: 'acsi' | 'coni', value: string) => {
+            setForm((f) => {
+              const key = kind === 'acsi' ? 'disciplineAcsi' : 'disciplineConi';
+              const list = f[key] || [];
+              const next = list.includes(value)
+                ? list.filter((item) => item !== value)
+                : [...list, value];
+              return { ...f, [key]: next };
+            });
+          };
 
-                {showComuneSuggestions && comuneSuggestions.length > 0 && (
-                  <ul
-                    role="listbox"
-                    aria-label="Suggerimenti comuni e stati esteri"
-                    className="absolute z-30 left-0 right-0 mt-1 max-h-52 overflow-y-auto bg-[#171a21] border border-[#2d3240] rounded-lg shadow-xl divide-y divide-[#272b36]"
+          const renderMultiDisciplineField = (
+            kind: 'acsi' | 'coni',
+            label: string,
+            options: string[],
+            selected: string[]
+          ) => {
+            const isOpen = openMultiDropdown === kind;
+            return (
+              <div className="relative">
+                <div className="flex flex-wrap items-center gap-2 mb-1.5">
+                  <span className="text-xs font-medium text-zinc-300">{label}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setForm((f) => ({
+                        ...f,
+                        [kind === 'acsi' ? 'disciplineAcsi' : 'disciplineConi']: [
+                          ...options,
+                        ],
+                      }))
+                    }
+                    className="px-2 py-0.5 text-[11px] font-semibold text-white bg-sky-600 hover:bg-sky-500 rounded transition-colors cursor-pointer"
                   >
-                    {comuneSuggestions.map((item) => {
-                      const display = formatComuneDisplay(item);
+                    Seleziona Tutti
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setForm((f) => ({
+                        ...f,
+                        [kind === 'acsi' ? 'disciplineAcsi' : 'disciplineConi']: [],
+                      }))
+                    }
+                    className="px-2 py-0.5 text-[11px] font-semibold text-white bg-sky-600 hover:bg-sky-500 rounded transition-colors cursor-pointer"
+                  >
+                    Deseleziona Tutti
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setOpenMultiDropdown(isOpen ? null : kind)}
+                  aria-expanded={isOpen}
+                  className="w-full px-3.5 py-2.5 bg-[#0e1015] border border-[#2d3240] hover:border-zinc-500 focus:border-amber-500 rounded-lg text-sm text-left flex items-center justify-between gap-2 transition-colors cursor-pointer focus:outline-none"
+                >
+                  <span
+                    className={`truncate ${
+                      selected.length > 0 ? 'text-zinc-100' : 'text-zinc-500'
+                    }`}
+                  >
+                    {selected.length === 0
+                      ? 'Seleziona una opzione'
+                      : selected.length <= 2
+                      ? selected.join(', ')
+                      : `${selected.length} selezionate`}
+                  </span>
+                  <ChevronDown
+                    className={`w-4 h-4 text-zinc-400 shrink-0 transition-transform ${
+                      isOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {isOpen && (
+                  <div className="mt-1.5 p-2 bg-[#0e1015] border border-[#2d3240] rounded-lg space-y-1 max-h-52 overflow-y-auto">
+                    {options.map((opt) => {
+                      const checked = selected.includes(opt);
                       return (
-                        <li key={`${item.cc}-${item.prov}-${item.nome}`}>
-                          <button
-                            type="button"
-                            onMouseDown={(ev) => {
-                              ev.preventDefault();
-                              setBirthPlaceInput(display);
-                              setShowComuneSuggestions(false);
-                              tryComputeCfFromBirth(
-                                form.cognome,
-                                form.nome,
-                                birthDateInput,
-                                genderInput,
-                                display
-                              );
-                            }}
-                            className="w-full px-3 py-2 text-left text-xs text-zinc-200 hover:bg-zinc-800 flex items-center justify-between gap-2 cursor-pointer"
-                          >
-                            <span className="truncate">{display}</span>
-                            <span className="font-mono text-[11px] text-zinc-500 shrink-0">
-                              {item.cc}
-                            </span>
-                          </button>
-                        </li>
+                        <label
+                          key={opt}
+                          className="flex items-center gap-2.5 px-2.5 py-1.5 rounded-md hover:bg-zinc-800/70 text-sm text-zinc-200 cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleDiscipline(kind, opt)}
+                            className="accent-sky-500 w-4 h-4 shrink-0"
+                          />
+                          <span>{opt}</span>
+                        </label>
                       );
                     })}
-                  </ul>
+                  </div>
+                )}
+
+                {selected.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {selected.map((item) => (
+                      <span
+                        key={item}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-sky-200 bg-sky-500/15 border border-sky-500/30 rounded"
+                      >
+                        {item}
+                        <button
+                          type="button"
+                          onClick={() => toggleDiscipline(kind, item)}
+                          aria-label={`Rimuovi ${item}`}
+                          className="hover:text-white cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
                 )}
               </div>
-            </div>
-          </div>
+            );
+          };
 
-          {/* GDPR consent controls separated by hairlines */}
-          <div className="pt-5 border-t border-[#272b36] space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
-              <span>Consensi previsti dall&apos;informativa ACSI:</span>
-              <a
-                href={ACSI_PRIVACY_INFORMATIVA_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-amber-400 hover:text-amber-300 underline underline-offset-4 font-medium transition-colors"
-              >
-                <span>
-                  Informativa sul trattamento dei dati personali ACSI (PDF)
-                </span>
-                <ExternalLink className="w-3 h-3 shrink-0" />
-              </a>
-            </div>
-            <fieldset className="space-y-2">
-              <legend className="text-xs font-medium text-zinc-300">
-                Consenso trattamento dati — finalità punto 2.4 *
-              </legend>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-sm">
-                <label className="inline-flex items-center gap-2.5 min-h-[40px] cursor-pointer text-zinc-200">
-                  <input
-                    type="radio"
-                    name="consenso24"
-                    value="Presto il consenso"
-                    checked={form.consenso24 === 'Presto il consenso'}
-                    onChange={() =>
-                      setForm((f) => ({ ...f, consenso24: 'Presto il consenso' }))
-                    }
-                    className="accent-amber-500 w-4 h-4 shrink-0"
-                  />
-                  Presto il consenso (Sì)
-                </label>
-                <label className="inline-flex items-center gap-2.5 min-h-[40px] cursor-pointer text-zinc-200">
-                  <input
-                    type="radio"
-                    name="consenso24"
-                    value="Non presto"
-                    checked={form.consenso24 === 'Non presto'}
-                    onChange={() =>
-                      setForm((f) => ({ ...f, consenso24: 'Non presto' }))
-                    }
-                    className="accent-amber-500 w-4 h-4 shrink-0"
-                  />
-                  Non presto (No)
-                </label>
-              </div>
-              {errors.consenso24 && (
-                <p className="text-xs text-red-400">{errors.consenso24}</p>
-              )}
-            </fieldset>
+          return (
+            <div role="form" aria-label="Modulo di tesseramento" className="space-y-5">
+              {isAdmin ? (
+                <>
+                  {/* Admin ACSI Online Exact Verbatim Layout */}
+                  <div className="space-y-4">
+                    {/* 1. Tesserato senza codice fiscale italiano * */}
+                    <fieldset className="space-y-1.5">
+                      <legend className="text-xs font-medium text-zinc-300">
+                        Tesserato senza codice fiscale italiano *
+                      </legend>
+                      <div className="flex items-center gap-6 text-sm text-zinc-200">
+                        <label className="inline-flex items-center gap-2 min-h-[34px] cursor-pointer">
+                          <input
+                            type="radio"
+                            name="senzaCfItaliano"
+                            checked={form.senzaCfItaliano === true}
+                            onChange={() => {
+                              setForm((f) => ({ ...f, senzaCfItaliano: true }));
+                              setErrors((prev) =>
+                                prev.cf ? { ...prev, cf: undefined } : prev
+                              );
+                            }}
+                            className="accent-sky-500 w-4 h-4 shrink-0"
+                          />
+                          Si
+                        </label>
+                        <label className="inline-flex items-center gap-2 min-h-[34px] cursor-pointer">
+                          <input
+                            type="radio"
+                            name="senzaCfItaliano"
+                            checked={form.senzaCfItaliano === false}
+                            onChange={() =>
+                              setForm((f) => ({ ...f, senzaCfItaliano: false }))
+                            }
+                            className="accent-sky-500 w-4 h-4 shrink-0"
+                          />
+                          No
+                        </label>
+                      </div>
+                    </fieldset>
 
-            <fieldset className="pt-4 border-t border-[#272b36] space-y-2">
-              <legend className="text-xs font-medium text-zinc-300">
-                Consenso trattamento dati — finalità punto 2.5 *
-              </legend>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-sm">
-                <label className="inline-flex items-center gap-2.5 min-h-[40px] cursor-pointer text-zinc-200">
-                  <input
-                    type="radio"
-                    name="consenso25"
-                    value="Presto il consenso"
-                    checked={form.consenso25 === 'Presto il consenso'}
-                    onChange={() =>
-                      setForm((f) => ({ ...f, consenso25: 'Presto il consenso' }))
-                    }
-                    className="accent-amber-500 w-4 h-4 shrink-0"
-                  />
-                  Presto il consenso (Sì)
-                </label>
-                <label className="inline-flex items-center gap-2.5 min-h-[40px] cursor-pointer text-zinc-200">
-                  <input
-                    type="radio"
-                    name="consenso25"
-                    value="Non presto"
-                    checked={form.consenso25 === 'Non presto'}
-                    onChange={() =>
-                      setForm((f) => ({ ...f, consenso25: 'Non presto' }))
-                    }
-                    className="accent-amber-500 w-4 h-4 shrink-0"
-                  />
-                  Non presto (No)
-                </label>
-              </div>
-              {errors.consenso25 && (
-                <p className="text-xs text-red-400">{errors.consenso25}</p>
-              )}
-            </fieldset>
+                    {/* 2. Tessera [Deseleziona] */}
+                    <div>
+                      <div className="flex items-center gap-2 mb-1.5">
+                        <label
+                          htmlFor={`f_${fieldScopeId}_acsi_tessera`}
+                          className="text-xs font-medium text-zinc-300"
+                        >
+                          Tessera
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setForm((f) => ({ ...f, tipoTesseraAcsi: '' }))
+                          }
+                          className="px-2 py-0.5 text-[11px] font-semibold text-white bg-sky-600 hover:bg-sky-500 rounded transition-colors cursor-pointer"
+                        >
+                          Deseleziona
+                        </button>
+                      </div>
+                      <select
+                        id={`f_${fieldScopeId}_acsi_tessera`}
+                        name={fieldName('acsi_tessera')}
+                        value={form.tipoTesseraAcsi}
+                        onChange={(e) =>
+                          setForm((f) => ({ ...f, tipoTesseraAcsi: e.target.value }))
+                        }
+                        className={`w-full px-3.5 py-2.5 bg-[#0e1015] border border-[#2d3240] rounded-lg text-sm focus:outline-none focus:border-amber-500 transition-colors ${
+                          form.tipoTesseraAcsi ? 'text-zinc-100' : 'text-zinc-500'
+                        }`}
+                      >
+                        <option value="">Seleziona una opzione</option>
+                        {ACSI_TESSERA_OPTIONS.map((opt) => (
+                          <option key={opt} value={opt} className="text-zinc-100">
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
 
-            <fieldset className="pt-4 border-t border-[#272b36] space-y-2">
-              <legend className="text-xs font-medium text-zinc-300">
-                Autorizzazione uso immagine *
-              </legend>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-sm">
-                <label className="inline-flex items-center gap-2.5 min-h-[40px] cursor-pointer text-zinc-200">
-                  <input
-                    type="radio"
-                    name="autorizzazioneImmagine"
-                    value="Autorizzo"
-                    checked={form.autorizzazioneImmagine === 'Autorizzo'}
-                    onChange={() =>
-                      setForm((f) => ({ ...f, autorizzazioneImmagine: 'Autorizzo' }))
-                    }
-                    className="accent-amber-500 w-4 h-4 shrink-0"
-                  />
-                  Autorizzo (Sì)
-                </label>
-                <label className="inline-flex items-center gap-2.5 min-h-[40px] cursor-pointer text-zinc-200">
-                  <input
-                    type="radio"
-                    name="autorizzazioneImmagine"
-                    value="Non autorizzo"
-                    checked={form.autorizzazioneImmagine === 'Non autorizzo'}
-                    onChange={() =>
-                      setForm((f) => ({ ...f, autorizzazioneImmagine: 'Non autorizzo' }))
-                    }
-                    className="accent-amber-500 w-4 h-4 shrink-0"
-                  />
-                  Non autorizzo (No)
-                </label>
-              </div>
-              {errors.autorizzazioneImmagine && (
-                <p className="text-xs text-red-400">
-                  {errors.autorizzazioneImmagine}
-                </p>
+                    {/* 3. Cognome * */}
+                    {cognomeField}
+
+                    {/* 4. Nome * */}
+                    {nomeField}
+
+                    {/* 5. Persona con disabilità * */}
+                    <fieldset className="space-y-1.5">
+                      <legend className="text-xs font-medium text-zinc-300">
+                        Persona con disabilità *
+                      </legend>
+                      <div className="flex items-center gap-6 text-sm text-zinc-200">
+                        <label className="inline-flex items-center gap-2 min-h-[34px] cursor-pointer">
+                          <input
+                            type="radio"
+                            name="personaConDisabilita"
+                            checked={form.personaConDisabilita === true}
+                            onChange={() =>
+                              setForm((f) => ({ ...f, personaConDisabilita: true }))
+                            }
+                            className="accent-sky-500 w-4 h-4 shrink-0"
+                          />
+                          Si
+                        </label>
+                        <label className="inline-flex items-center gap-2 min-h-[34px] cursor-pointer">
+                          <input
+                            type="radio"
+                            name="personaConDisabilita"
+                            checked={form.personaConDisabilita === false}
+                            onChange={() =>
+                              setForm((f) => ({ ...f, personaConDisabilita: false }))
+                            }
+                            className="accent-sky-500 w-4 h-4 shrink-0"
+                          />
+                          No
+                        </label>
+                      </div>
+                    </fieldset>
+
+                    {/* 6. Codice Fiscale * + [Calcola] */}
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label
+                          htmlFor={`f_${fieldScopeId}_3`}
+                          className="block text-xs font-medium text-zinc-300"
+                        >
+                          {form.senzaCfItaliano
+                            ? 'Codice Fiscale (opzionale / estero)'
+                            : 'Codice Fiscale *'}
+                        </label>
+                        <span
+                          className={`text-xs font-mono tabular-nums ${
+                            isCfValid ? 'text-emerald-400' : 'text-zinc-500'
+                          }`}
+                        >
+                          {cfCleaned.length}/
+                          {form.senzaCfItaliano ? MAX_FOREIGN_CF_LENGTH : CF_LENGTH}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                        <input
+                          id={`f_${fieldScopeId}_3`}
+                          name={fieldName('f3')}
+                          type="text"
+                          inputMode="text"
+                          autoCapitalize="characters"
+                          {...armNoSuggestInput('f3')}
+                          maxLength={
+                            form.senzaCfItaliano ? MAX_FOREIGN_CF_LENGTH : 24
+                          }
+                          value={form.cf}
+                          onBlur={() => {
+                            setCfTouched(true);
+                            const cleaned = form.senzaCfItaliano
+                              ? form.cf
+                                  .trim()
+                                  .toUpperCase()
+                                  .replace(/[^A-Z0-9-]/g, '')
+                              : form.cf
+                                  .trim()
+                                  .toUpperCase()
+                                  .replace(/[^A-Z0-9]/g, '');
+                            setForm((f) => ({ ...f, cf: cleaned }));
+                            if (!form.senzaCfItaliano) {
+                              syncBirthFromCf(cleaned);
+                            }
+                          }}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            cfAutoComputedRef.current = false;
+                            setForm((f) => ({ ...f, cf: val }));
+                            setErrors((prev) =>
+                              prev.cf ? { ...prev, cf: undefined } : prev
+                            );
+                            if (!form.senzaCfItaliano) {
+                              const cleaned = val
+                                .trim()
+                                .toUpperCase()
+                                .replace(/[^A-Z0-9]/g, '');
+                              if (cleaned.length === CF_LENGTH) {
+                                syncBirthFromCf(cleaned);
+                              }
+                            }
+                          }}
+                          placeholder={
+                            form.senzaCfItaliano
+                              ? 'Codice identificativo estero (opzionale)'
+                              : 'RSSMRA85M01D142I'
+                          }
+                          className={`flex-1 min-w-[180px] px-3.5 py-2.5 bg-[#0e1015] border rounded-lg text-sm font-mono uppercase text-zinc-100 placeholder:text-zinc-500 focus:outline-none transition-colors ${
+                            errors.cf || liveCfError
+                              ? 'border-red-500/70 focus:border-red-400'
+                              : isCfValid
+                              ? 'border-emerald-500/60 focus:border-emerald-400'
+                              : 'border-[#2d3240] focus:border-amber-500'
+                          }`}
+                          required={!form.senzaCfItaliano}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowCfCalculator((v) => !v)}
+                          className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-4 py-2 bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                        >
+                          <IdCard className="w-4 h-4" />
+                          Calcola
+                        </button>
+                      </div>
+                      {(errors.cf || liveCfError) && (
+                        <p className="mt-1 text-xs text-red-400">
+                          {errors.cf || liveCfError}
+                        </p>
+                      )}
+                      {!errors.cf && !liveCfError && isCfValid && (
+                        <p className="mt-1 text-xs text-emerald-400 flex items-center gap-1">
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            Codice Fiscale valido
+                            {decodedFromCf
+                              ? ` · ${decodedFromCf.dataNascita} · ${decodedFromCf.luogoNascita}`
+                              : ''}
+                          </span>
+                        </p>
+                      )}
+                      {showCfCalculator && (
+                        <div className="mt-3">{birthFieldsBlock}</div>
+                      )}
+                    </div>
+
+                    {/* 7. E-mail */}
+                    <div>
+                      <label
+                        htmlFor={`f_${fieldScopeId}_5`}
+                        className="block text-xs font-medium text-zinc-300 mb-1.5"
+                      >
+                        E-mail
+                      </label>
+                      <input
+                        id={`f_${fieldScopeId}_5`}
+                        name={fieldName('f5')}
+                        type="text"
+                        inputMode="email"
+                        autoCapitalize="none"
+                        {...armNoSuggestInput('f5')}
+                        maxLength={MAX_EMAIL_LENGTH}
+                        value={form.email}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setForm((f) => ({ ...f, email: val }));
+                          setErrors((prev) =>
+                            prev.email ? { ...prev, email: undefined } : prev
+                          );
+                        }}
+                        placeholder="nome@esempio.it"
+                        className="w-full px-3.5 py-2.5 bg-[#0e1015] border border-[#2d3240] rounded-lg text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500 transition-colors"
+                      />
+                      {errors.email && (
+                        <p className="mt-1 text-xs text-red-400">{errors.email}</p>
+                      )}
+                    </div>
+
+                    {/* 8. Cellulare */}
+                    <div>
+                      <label
+                        htmlFor={`f_${fieldScopeId}_4`}
+                        className="block text-xs font-medium text-zinc-300 mb-1.5"
+                      >
+                        Cellulare
+                      </label>
+                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                        <select
+                          aria-label="Prefisso telefonico internazionale"
+                          value={
+                            ACSI_PHONE_PREFIX_OPTIONS.some(
+                              (opt) => opt.code === phonePrefix
+                            )
+                              ? phonePrefix
+                              : '+39'
+                          }
+                          onChange={(e) => {
+                            const nextPrefix = e.target.value;
+                            const { local } = splitPhonePrefix(form.telefono);
+                            setPhonePrefix(nextPrefix);
+                            setForm((f) => ({
+                              ...f,
+                              telefono: joinPhonePrefix(nextPrefix, local),
+                            }));
+                          }}
+                          className="sm:w-44 px-3 py-2.5 bg-[#0e1015] border border-[#2d3240] rounded-lg text-sm text-zinc-200 focus:outline-none focus:border-amber-500 transition-colors shrink-0"
+                        >
+                          {ACSI_PHONE_PREFIX_OPTIONS.map((opt) => (
+                            <option key={opt.code} value={opt.code}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          id={`f_${fieldScopeId}_4`}
+                          name={fieldName('f4')}
+                          type="text"
+                          inputMode="tel"
+                          {...armNoSuggestInput('f4')}
+                          maxLength={MAX_PHONE_LENGTH - phonePrefix.length}
+                          value={splitPhonePrefix(form.telefono).local}
+                          onChange={(e) => {
+                            const nextTel = joinPhonePrefix(
+                              phonePrefix,
+                              e.target.value
+                            );
+                            setForm((f) => ({ ...f, telefono: nextTel }));
+                            setErrors((prev) =>
+                              prev.telefono ? { ...prev, telefono: undefined } : prev
+                            );
+                          }}
+                          onBlur={() => {
+                            const normalizedTel = normalizePhoneNumber(
+                              form.telefono
+                            );
+                            setForm((f) => ({ ...f, telefono: normalizedTel }));
+                            setPhonePrefix(splitPhonePrefix(normalizedTel).prefix);
+                          }}
+                          placeholder="Numero di telefono"
+                          className="w-full min-w-0 px-3.5 py-2.5 bg-[#0e1015] border border-[#2d3240] rounded-lg text-sm font-mono text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500 transition-colors"
+                        />
+                      </div>
+                      {errors.telefono && (
+                        <p className="mt-1 text-xs text-red-400">{errors.telefono}</p>
+                      )}
+                    </div>
+
+                    {/* 9. Data emissione certificato medico */}
+                    <div>
+                      <label
+                        htmlFor={`f_${fieldScopeId}_cert_med`}
+                        className="block text-xs font-medium text-zinc-300 mb-1.5"
+                      >
+                        Data emissione certificato medico
+                      </label>
+                      <div className="relative max-w-xs">
+                        <input
+                          id={`f_${fieldScopeId}_cert_med`}
+                          name={fieldName('cert_med')}
+                          type="text"
+                          inputMode="numeric"
+                          {...armNoSuggestInput('cert_med')}
+                          maxLength={10}
+                          value={form.dataCertificatoMedico}
+                          onChange={(e) => {
+                            const formatted = formatBirthDateAuto(
+                              e.target.value,
+                              form.dataCertificatoMedico
+                            );
+                            setForm((f) => ({
+                              ...f,
+                              dataCertificatoMedico: formatted,
+                            }));
+                          }}
+                          placeholder="Seleziona una data"
+                          className="w-full pl-3.5 pr-10 py-2.5 bg-[#0e1015] border border-[#2d3240] rounded-lg text-sm font-mono tabular-nums text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500 transition-colors"
+                        />
+                        <div
+                          title="Scegli data dal calendario"
+                          className="absolute inset-y-0 right-0 w-9 flex items-center justify-center text-zinc-400 hover:text-amber-400 transition-colors"
+                        >
+                          <Calendar className="w-4 h-4 pointer-events-none" />
+                          <input
+                            type="date"
+                            name={fieldName('cert_med_p')}
+                            autoComplete="off"
+                            aria-label="Scegli data emissione certificato medico dal calendario"
+                            value={toIsoBirthDate(form.dataCertificatoMedico)}
+                            onChange={(e) => {
+                              const it = fromIsoBirthDate(e.target.value);
+                              setForm((f) => ({
+                                ...f,
+                                dataCertificatoMedico: it,
+                              }));
+                            }}
+                            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer [color-scheme:dark]"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 10. Qualifica [Deseleziona] */}
+                    <div>
+                      <div className="flex items-center gap-2 mb-1.5">
+                        <label
+                          htmlFor={`f_${fieldScopeId}_acsi_qualifica`}
+                          className="text-xs font-medium text-zinc-300"
+                        >
+                          Qualifica
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setForm((f) => ({ ...f, qualificaAcsi: '' }))
+                          }
+                          className="px-2 py-0.5 text-[11px] font-semibold text-white bg-sky-600 hover:bg-sky-500 rounded transition-colors cursor-pointer"
+                        >
+                          Deseleziona
+                        </button>
+                      </div>
+                      <select
+                        id={`f_${fieldScopeId}_acsi_qualifica`}
+                        name={fieldName('acsi_qualifica')}
+                        value={form.qualificaAcsi}
+                        onChange={(e) =>
+                          setForm((f) => ({ ...f, qualificaAcsi: e.target.value }))
+                        }
+                        className={`w-full px-3.5 py-2.5 bg-[#0e1015] border border-[#2d3240] rounded-lg text-sm focus:outline-none focus:border-amber-500 transition-colors ${
+                          form.qualificaAcsi ? 'text-zinc-100' : 'text-zinc-500'
+                        }`}
+                      >
+                        <option value="">Seleziona una opzione</option>
+                        {ACSI_QUALIFICA_OPTIONS.map((opt) => (
+                          <option key={opt} value={opt} className="text-zinc-100">
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* 11. Discipline ACSI Praticate */}
+                    {renderMultiDisciplineField(
+                      'acsi',
+                      'Discipline ACSI Praticate',
+                      ACSI_DISCIPLINE_ACSI_OPTIONS,
+                      form.disciplineAcsi
+                    )}
+
+                    {/* 12. Discipline CONI Praticate */}
+                    {renderMultiDisciplineField(
+                      'coni',
+                      'Discipline CONI Praticate',
+                      ACSI_DISCIPLINE_CONI_OPTIONS,
+                      form.disciplineConi
+                    )}
+
+                    {/* 13. Assicurazione [Deseleziona] */}
+                    <div>
+                      <div className="flex items-center gap-2 mb-1.5">
+                        <label
+                          htmlFor={`f_${fieldScopeId}_acsi_assicurazione`}
+                          className="text-xs font-medium text-zinc-300"
+                        >
+                          Assicurazione
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setForm((f) => ({ ...f, assicurazioneAcsi: '' }))
+                          }
+                          className="px-2 py-0.5 text-[11px] font-semibold text-white bg-sky-600 hover:bg-sky-500 rounded transition-colors cursor-pointer"
+                        >
+                          Deseleziona
+                        </button>
+                      </div>
+                      <select
+                        id={`f_${fieldScopeId}_acsi_assicurazione`}
+                        name={fieldName('acsi_assicurazione')}
+                        value={form.assicurazioneAcsi}
+                        onChange={(e) =>
+                          setForm((f) => ({
+                            ...f,
+                            assicurazioneAcsi: e.target.value,
+                          }))
+                        }
+                        className={`w-full px-3.5 py-2.5 bg-[#0e1015] border border-[#2d3240] rounded-lg text-sm focus:outline-none focus:border-amber-500 transition-colors ${
+                          form.assicurazioneAcsi ? 'text-zinc-100' : 'text-zinc-500'
+                        }`}
+                      >
+                        <option value="">Seleziona una opzione</option>
+                        {ACSI_ASSICURAZIONE_OPTIONS.map((opt) => (
+                          <option key={opt} value={opt} className="text-zinc-100">
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {dataRegField}
+                  </div>
+
+                  {/* 14. Verbatim ACSI GDPR declaration */}
+                  <div className="pt-5 border-t border-[#272b36] space-y-4">
+                    <div className="space-y-2">
+                      <p className="text-sm font-semibold text-zinc-100 leading-relaxed">
+                        Il sodalizio dichiara di aver fornito all&apos;interessato il modulo di tesseramento ad ACSI e la relativa informativa sul trattamento dei dati personali allegata al predetto modulo e che il tesserato, relativamente alle finalità ivi indicate ha:
+                      </p>
+                      <a
+                        href={ACSI_PRIVACY_INFORMATIVA_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs text-amber-400 hover:text-amber-300 underline underline-offset-4 font-medium transition-colors"
+                      >
+                        <span>
+                          Informativa sul trattamento dei dati personali ACSI (PDF)
+                        </span>
+                        <ExternalLink className="w-3 h-3 shrink-0" />
+                      </a>
+                    </div>
+
+                    <fieldset className="space-y-1.5">
+                      <legend className="text-xs text-zinc-200 leading-relaxed">
+                        prestato il consenso al trattamento dei propri dati personali per le finalità ivi indicate al punto 2.4 *
+                      </legend>
+                      <div className="flex items-center gap-6 text-sm text-zinc-200">
+                        <label className="inline-flex items-center gap-2 min-h-[34px] cursor-pointer">
+                          <input
+                            type="radio"
+                            name="consenso24"
+                            value="Presto il consenso"
+                            checked={form.consenso24 === 'Presto il consenso'}
+                            onChange={() =>
+                              setForm((f) => ({
+                                ...f,
+                                consenso24: 'Presto il consenso',
+                              }))
+                            }
+                            className="accent-sky-500 w-4 h-4 shrink-0"
+                          />
+                          Si
+                        </label>
+                        <label className="inline-flex items-center gap-2 min-h-[34px] cursor-pointer">
+                          <input
+                            type="radio"
+                            name="consenso24"
+                            value="Non presto"
+                            checked={form.consenso24 === 'Non presto'}
+                            onChange={() =>
+                              setForm((f) => ({ ...f, consenso24: 'Non presto' }))
+                            }
+                            className="accent-sky-500 w-4 h-4 shrink-0"
+                          />
+                          No
+                        </label>
+                      </div>
+                      {errors.consenso24 && (
+                        <p className="text-xs text-red-400">{errors.consenso24}</p>
+                      )}
+                    </fieldset>
+
+                    <fieldset className="pt-3 border-t border-[#272b36]/70 space-y-1.5">
+                      <legend className="text-xs text-zinc-200 leading-relaxed">
+                        prestato il consenso al trattamento dei propri dati personali per le finalità ivi indicate al punto 2.5 *
+                      </legend>
+                      <div className="flex items-center gap-6 text-sm text-zinc-200">
+                        <label className="inline-flex items-center gap-2 min-h-[34px] cursor-pointer">
+                          <input
+                            type="radio"
+                            name="consenso25"
+                            value="Presto il consenso"
+                            checked={form.consenso25 === 'Presto il consenso'}
+                            onChange={() =>
+                              setForm((f) => ({
+                                ...f,
+                                consenso25: 'Presto il consenso',
+                              }))
+                            }
+                            className="accent-sky-500 w-4 h-4 shrink-0"
+                          />
+                          Si
+                        </label>
+                        <label className="inline-flex items-center gap-2 min-h-[34px] cursor-pointer">
+                          <input
+                            type="radio"
+                            name="consenso25"
+                            value="Non presto"
+                            checked={form.consenso25 === 'Non presto'}
+                            onChange={() =>
+                              setForm((f) => ({ ...f, consenso25: 'Non presto' }))
+                            }
+                            className="accent-sky-500 w-4 h-4 shrink-0"
+                          />
+                          No
+                        </label>
+                      </div>
+                      {errors.consenso25 && (
+                        <p className="text-xs text-red-400">{errors.consenso25}</p>
+                      )}
+                    </fieldset>
+
+                    <fieldset className="pt-3 border-t border-[#272b36]/70 space-y-1.5">
+                      <legend className="text-xs text-zinc-200 leading-relaxed">
+                        autorizzato ACSI, a realizzare, per mezzo degli operatori incaricati dalla stessa Associazione, fotografie e riprese audio e video della propria immagine e ad utilizzarle per attività di marketing promo istituzionali, effettuate dalla Associazione e/o dai terzi, segnatamente partner e sponsor della medesima, su sito internet, social network e su qualsiasi mezzo di diffusione (es. giornali, e-mail). *
+                      </legend>
+                      <div className="flex items-center gap-6 text-sm text-zinc-200">
+                        <label className="inline-flex items-center gap-2 min-h-[34px] cursor-pointer">
+                          <input
+                            type="radio"
+                            name="autorizzazioneImmagine"
+                            value="Autorizzo"
+                            checked={form.autorizzazioneImmagine === 'Autorizzo'}
+                            onChange={() =>
+                              setForm((f) => ({
+                                ...f,
+                                autorizzazioneImmagine: 'Autorizzo',
+                              }))
+                            }
+                            className="accent-sky-500 w-4 h-4 shrink-0"
+                          />
+                          Si
+                        </label>
+                        <label className="inline-flex items-center gap-2 min-h-[34px] cursor-pointer">
+                          <input
+                            type="radio"
+                            name="autorizzazioneImmagine"
+                            value="Non autorizzo"
+                            checked={form.autorizzazioneImmagine === 'Non autorizzo'}
+                            onChange={() =>
+                              setForm((f) => ({
+                                ...f,
+                                autorizzazioneImmagine: 'Non autorizzo',
+                              }))
+                            }
+                            className="accent-sky-500 w-4 h-4 shrink-0"
+                          />
+                          No
+                        </label>
+                      </div>
+                      {errors.autorizzazioneImmagine && (
+                        <p className="text-xs text-red-400">
+                          {errors.autorizzazioneImmagine}
+                        </p>
+                      )}
+                    </fieldset>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {/* Standard Member Form Layout (unchanged) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {cognomeField}
+                    {nomeField}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    {cfField}
+                    {telefonoField}
+                  </div>
+                  <div className="grid grid-cols-1 gap-4">
+                    {emailField}
+                  </div>
+                  {birthFieldsBlock}
+
+                  {/* GDPR consent controls separated by hairlines */}
+                  <div className="pt-5 border-t border-[#272b36] space-y-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
+                      <span>Consensi previsti dall&apos;informativa ACSI:</span>
+                      <a
+                        href={ACSI_PRIVACY_INFORMATIVA_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-amber-400 hover:text-amber-300 underline underline-offset-4 font-medium transition-colors"
+                      >
+                        <span>
+                          Informativa sul trattamento dei dati personali ACSI (PDF)
+                        </span>
+                        <ExternalLink className="w-3 h-3 shrink-0" />
+                      </a>
+                    </div>
+                    <fieldset className="space-y-2">
+                      <legend className="text-xs font-medium text-zinc-300">
+                        Consenso trattamento dati — finalità punto 2.4 *
+                      </legend>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-sm">
+                        <label className="inline-flex items-center gap-2.5 min-h-[40px] cursor-pointer text-zinc-200">
+                          <input
+                            type="radio"
+                            name="consenso24"
+                            value="Presto il consenso"
+                            checked={form.consenso24 === 'Presto il consenso'}
+                            onChange={() =>
+                              setForm((f) => ({
+                                ...f,
+                                consenso24: 'Presto il consenso',
+                              }))
+                            }
+                            className="accent-amber-500 w-4 h-4 shrink-0"
+                          />
+                          Presto il consenso (Sì)
+                        </label>
+                        <label className="inline-flex items-center gap-2.5 min-h-[40px] cursor-pointer text-zinc-200">
+                          <input
+                            type="radio"
+                            name="consenso24"
+                            value="Non presto"
+                            checked={form.consenso24 === 'Non presto'}
+                            onChange={() =>
+                              setForm((f) => ({ ...f, consenso24: 'Non presto' }))
+                            }
+                            className="accent-amber-500 w-4 h-4 shrink-0"
+                          />
+                          Non presto (No)
+                        </label>
+                      </div>
+                      {errors.consenso24 && (
+                        <p className="text-xs text-red-400">{errors.consenso24}</p>
+                      )}
+                    </fieldset>
+
+                    <fieldset className="pt-4 border-t border-[#272b36] space-y-2">
+                      <legend className="text-xs font-medium text-zinc-300">
+                        Consenso trattamento dati — finalità punto 2.5 *
+                      </legend>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-sm">
+                        <label className="inline-flex items-center gap-2.5 min-h-[40px] cursor-pointer text-zinc-200">
+                          <input
+                            type="radio"
+                            name="consenso25"
+                            value="Presto il consenso"
+                            checked={form.consenso25 === 'Presto il consenso'}
+                            onChange={() =>
+                              setForm((f) => ({
+                                ...f,
+                                consenso25: 'Presto il consenso',
+                              }))
+                            }
+                            className="accent-amber-500 w-4 h-4 shrink-0"
+                          />
+                          Presto il consenso (Sì)
+                        </label>
+                        <label className="inline-flex items-center gap-2.5 min-h-[40px] cursor-pointer text-zinc-200">
+                          <input
+                            type="radio"
+                            name="consenso25"
+                            value="Non presto"
+                            checked={form.consenso25 === 'Non presto'}
+                            onChange={() =>
+                              setForm((f) => ({ ...f, consenso25: 'Non presto' }))
+                            }
+                            className="accent-amber-500 w-4 h-4 shrink-0"
+                          />
+                          Non presto (No)
+                        </label>
+                      </div>
+                      {errors.consenso25 && (
+                        <p className="text-xs text-red-400">{errors.consenso25}</p>
+                      )}
+                    </fieldset>
+
+                    <fieldset className="pt-4 border-t border-[#272b36] space-y-2">
+                      <legend className="text-xs font-medium text-zinc-300">
+                        Autorizzazione uso immagine *
+                      </legend>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-sm">
+                        <label className="inline-flex items-center gap-2.5 min-h-[40px] cursor-pointer text-zinc-200">
+                          <input
+                            type="radio"
+                            name="autorizzazioneImmagine"
+                            value="Autorizzo"
+                            checked={form.autorizzazioneImmagine === 'Autorizzo'}
+                            onChange={() =>
+                              setForm((f) => ({
+                                ...f,
+                                autorizzazioneImmagine: 'Autorizzo',
+                              }))
+                            }
+                            className="accent-amber-500 w-4 h-4 shrink-0"
+                          />
+                          Autorizzo (Sì)
+                        </label>
+                        <label className="inline-flex items-center gap-2.5 min-h-[40px] cursor-pointer text-zinc-200">
+                          <input
+                            type="radio"
+                            name="autorizzazioneImmagine"
+                            value="Non autorizzo"
+                            checked={form.autorizzazioneImmagine === 'Non autorizzo'}
+                            onChange={() =>
+                              setForm((f) => ({
+                                ...f,
+                                autorizzazioneImmagine: 'Non autorizzo',
+                              }))
+                            }
+                            className="accent-amber-500 w-4 h-4 shrink-0"
+                          />
+                          Non autorizzo (No)
+                        </label>
+                      </div>
+                      {errors.autorizzazioneImmagine && (
+                        <p className="text-xs text-red-400">
+                          {errors.autorizzazioneImmagine}
+                        </p>
+                      )}
+                    </fieldset>
+                  </div>
+                </>
               )}
-            </fieldset>
-          </div>
 
           <div className="pt-5 border-t border-[#272b36] space-y-3">
             <div>
@@ -2048,6 +3101,9 @@ export function SocioForm({
 
           {editingSocio && isAdmin && (
             <div className="pt-5 border-t border-[#272b36] space-y-5">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-amber-400">
+                4. Stato Tessera ACSI e Libro Soci APS (RUNTS)
+              </h3>
               <div className="flex flex-col gap-3">
                 <label className="inline-flex items-start gap-3 py-1 cursor-pointer text-sm text-zinc-200">
                   <input
@@ -2365,7 +3421,9 @@ export function SocioForm({
               )}
             </button>
           </div>
-        </div>
+            </div>
+          );
+        })()}
       </section>
 
       {acsiSyncModalOpen && (
@@ -2380,6 +3438,14 @@ export function SocioForm({
             dataNascita: birthDateInput || decodedFromCf?.dataNascita || '',
             luogoNascita: birthPlaceInput || decodedFromCf?.luogoNascita || '',
             sesso: genderInput || decodedFromCf?.sesso || '',
+            senzaCfItaliano: form.senzaCfItaliano,
+            tipoTesseraAcsi: form.tipoTesseraAcsi,
+            personaConDisabilita: form.personaConDisabilita,
+            dataCertificatoMedico: form.dataCertificatoMedico,
+            qualificaAcsi: form.qualificaAcsi,
+            disciplineAcsi: form.disciplineAcsi,
+            disciplineConi: form.disciplineConi,
+            assicurazioneAcsi: form.assicurazioneAcsi,
             consenso24: form.consenso24,
             consenso25: form.consenso25,
             autorizzazioneImmagine: form.autorizzazioneImmagine,

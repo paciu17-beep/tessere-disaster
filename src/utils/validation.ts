@@ -14,6 +14,14 @@ export const MAX_CATEGORY_LENGTH = 40;
 export const MAX_TESSERA_NUM_LENGTH = 40;
 export const MAX_DATE_STR_LENGTH = 20;
 export const CF_LENGTH = 16;
+export const MAX_FOREIGN_CF_LENGTH = 40;
+export const MAX_ACSI_FIELD_LENGTH = 80;
+export const MAX_ACSI_DISCIPLINES_COUNT = 30;
+export const DEFAULT_ACSI_QUALIFICA = 'Socio Ordinario';
+export const DEFAULT_ACSI_DISCIPLINE_ACSI: readonly string[] = [
+  'Culturale Ricreativa',
+];
+export const DEFAULT_ACSI_ASSICURAZIONE = '101 - Culturale Ricreativa';
 
 export const CF_REGEX =
   /^[A-Z]{6}[0-9LMNPQRSTUV]{2}[ABCDEHLMPRST][0-9LMNPQRSTUV]{2}[A-Z][0-9LMNPQRSTUV]{3}[A-Z]$/;
@@ -155,11 +163,16 @@ export interface ValidationErrors {
 }
 
 export function normalizeSocioForm(form: SocioFormState): SocioFormState {
+  const maxCf = form.senzaCfItaliano ? MAX_FOREIGN_CF_LENGTH : CF_LENGTH;
+  const cleanedCf = form.senzaCfItaliano
+    ? form.cf.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, maxCf)
+    : form.cf.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, CF_LENGTH);
+
   return {
     ...form,
     cognome: form.cognome.trim().toUpperCase().slice(0, MAX_NAME_LENGTH),
     nome: form.nome.trim().toUpperCase().slice(0, MAX_NAME_LENGTH),
-    cf: form.cf.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, CF_LENGTH),
+    cf: cleanedCf,
     email: form.email.trim().toLowerCase().slice(0, MAX_EMAIL_LENGTH),
     telefono: normalizePhoneNumber(form.telefono),
     dataAmmissione: form.dataAmmissione.trim().slice(0, MAX_DATE_STR_LENGTH),
@@ -168,12 +181,34 @@ export function normalizeSocioForm(form: SocioFormState): SocioFormState {
     numeroTessera: form.numeroTessera.trim().slice(0, MAX_TESSERA_NUM_LENGTH),
     dataCessazione: form.dataCessazione.trim().slice(0, MAX_DATE_STR_LENGTH),
     causaCessazione: form.causaCessazione.trim().slice(0, MAX_DELIBERA_LENGTH),
+    senzaCfItaliano: Boolean(form.senzaCfItaliano),
+    tipoTesseraAcsi: form.tipoTesseraAcsi.trim().slice(0, MAX_ACSI_FIELD_LENGTH),
+    personaConDisabilita: Boolean(form.personaConDisabilita),
+    dataCertificatoMedico: form.dataCertificatoMedico.trim().slice(0, MAX_DATE_STR_LENGTH),
+    qualificaAcsi: form.qualificaAcsi.trim().slice(0, MAX_ACSI_FIELD_LENGTH),
+    disciplineAcsi: Array.isArray(form.disciplineAcsi)
+      ? form.disciplineAcsi
+          .map((item) => item.trim().slice(0, MAX_ACSI_FIELD_LENGTH))
+          .filter(Boolean)
+          .slice(0, MAX_ACSI_DISCIPLINES_COUNT)
+      : [],
+    disciplineConi: Array.isArray(form.disciplineConi)
+      ? form.disciplineConi
+          .map((item) => item.trim().slice(0, MAX_ACSI_FIELD_LENGTH))
+          .filter(Boolean)
+          .slice(0, MAX_ACSI_DISCIPLINES_COUNT)
+      : [],
+    assicurazioneAcsi: form.assicurazioneAcsi.trim().slice(0, MAX_ACSI_FIELD_LENGTH),
   };
 }
 
 export function validateSocioForm(
   form: SocioFormState,
-  options?: { allowEmptyPhone?: boolean; forbidSharedAccessEmail?: boolean }
+  options?: {
+    allowEmptyPhone?: boolean;
+    forbidSharedAccessEmail?: boolean;
+    allowForeignOrEmptyCf?: boolean;
+  }
 ): ValidationErrors {
   const n = normalizeSocioForm(form);
   const errors: ValidationErrors = {};
@@ -190,9 +225,15 @@ export function validateSocioForm(
     errors.nome = `Massimo ${MAX_NAME_LENGTH} caratteri.`;
   }
 
-  const cfError = validateCodiceFiscale(n.cf);
-  if (cfError) {
-    errors.cf = cfError;
+  if (options?.allowForeignOrEmptyCf && n.senzaCfItaliano) {
+    if (n.cf.length > MAX_FOREIGN_CF_LENGTH) {
+      errors.cf = `Massimo ${MAX_FOREIGN_CF_LENGTH} caratteri.`;
+    }
+  } else {
+    const cfError = validateCodiceFiscale(n.cf);
+    if (cfError) {
+      errors.cf = cfError;
+    }
   }
 
   if (n.email && !EMAIL_REGEX.test(n.email)) {

@@ -138,95 +138,6 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
-    function hasExactSocioKeys(data) {
-      return data.keys().hasAll([
-        'cognome',
-        'nome',
-        'cf',
-        'email',
-        'telefono',
-        'consenso24',
-        'consenso25',
-        'autorizzazioneImmagine',
-        'accettoStatuto',
-        'accettoPrivacy',
-        'data_registrazione',
-        'submittedByUid',
-        'createdAt',
-        'updatedAt'
-      ]) && (
-        data.keys().hasOnly([
-          'cognome',
-          'nome',
-          'cf',
-          'email',
-          'telefono',
-          'consenso24',
-          'consenso25',
-          'autorizzazioneImmagine',
-          'accettoStatuto',
-          'accettoPrivacy',
-          'data_registrazione',
-          'submittedByUid',
-          'dataNascita',
-          'luogoNascita',
-          'residenza',
-          'senzaCfItaliano',
-          'personaConDisabilita',
-          'qualificaAcsi',
-          'disciplineAcsi',
-          'assicurazioneAcsi',
-          'createdAt',
-          'updatedAt'
-        ]) || (
-          isAdmin() &&
-          data.keys().hasOnly([
-            'cognome',
-            'nome',
-            'cf',
-            'email',
-            'telefono',
-            'consenso24',
-            'consenso25',
-            'autorizzazioneImmagine',
-            'accettoStatuto',
-            'accettoPrivacy',
-            'data_registrazione',
-            'submittedByUid',
-            'dataNascita',
-            'luogoNascita',
-            'residenza',
-            'numeroProgressivo',
-            'dataAmmissione',
-            'estremiDelibera',
-            'categoriaSocio',
-            'numeroTessera',
-            'dataCessazione',
-            'causaCessazione',
-            'quotaPagata',
-            'tesseraFatta',
-            'tesseraInBozza',
-            'tesseraAltraAssociazione',
-            'importoPagato',
-            'dataPagamento',
-            'numeroRicevuta',
-            'tesseraQrImage',
-            'tesseraQrText',
-            'senzaCfItaliano',
-            'tipoTesseraAcsi',
-            'personaConDisabilita',
-            'dataCertificatoMedico',
-            'qualificaAcsi',
-            'disciplineAcsi',
-            'disciplineConi',
-            'assicurazioneAcsi',
-            'createdAt',
-            'updatedAt'
-          ])
-        )
-      );
-    }
-
     function isValidAssociationSettings(data) {
       return data is map &&
         data.keys().hasAll(['annoTesseramento', 'costoTessera', 'updatedAt']) &&
@@ -288,6 +199,98 @@ service cloud.firestore {
         (!('assicurazioneAcsi' in data) || data.assicurazioneAcsi == '101 - Culturale Ricreativa');
     }
 
+    function hasRequiredSocioKeys(data) {
+      return data.keys().hasAll([
+        'cognome',
+        'nome',
+        'cf',
+        'email',
+        'telefono',
+        'consenso24',
+        'consenso25',
+        'autorizzazioneImmagine',
+        'accettoStatuto',
+        'accettoPrivacy',
+        'data_registrazione',
+        'submittedByUid',
+        'createdAt',
+        'updatedAt'
+      ]);
+    }
+
+    function hasPublicSocioKeys(data) {
+      return hasRequiredSocioKeys(data) && data.keys().hasOnly([
+        'cognome',
+        'nome',
+        'cf',
+        'email',
+        'telefono',
+        'consenso24',
+        'consenso25',
+        'autorizzazioneImmagine',
+        'accettoStatuto',
+        'accettoPrivacy',
+        'data_registrazione',
+        'submittedByUid',
+        'dataNascita',
+        'luogoNascita',
+        'residenza',
+        'senzaCfItaliano',
+        'personaConDisabilita',
+        'qualificaAcsi',
+        'disciplineAcsi',
+        'assicurazioneAcsi',
+        'createdAt',
+        'updatedAt'
+      ]);
+    }
+
+    function hasAdminSocioKeys(data) {
+      return hasRequiredSocioKeys(data) && data.keys().hasOnly([
+        'cognome',
+        'nome',
+        'cf',
+        'email',
+        'telefono',
+        'consenso24',
+        'consenso25',
+        'autorizzazioneImmagine',
+        'accettoStatuto',
+        'accettoPrivacy',
+        'data_registrazione',
+        'submittedByUid',
+        'dataNascita',
+        'luogoNascita',
+        'residenza',
+        'numeroProgressivo',
+        'dataAmmissione',
+        'estremiDelibera',
+        'categoriaSocio',
+        'numeroTessera',
+        'dataCessazione',
+        'causaCessazione',
+        'quotaPagata',
+        'tesseraFatta',
+        'tesseraInBozza',
+        'tesseraAltraAssociazione',
+        'importoPagato',
+        'dataPagamento',
+        'numeroRicevuta',
+        'tesseraQrImage',
+        'tesseraQrText',
+        'senzaCfItaliano',
+        'tipoTesseraAcsi',
+        'personaConDisabilita',
+        'dataCertificatoMedico',
+        'qualificaAcsi',
+        'disciplineAcsi',
+        'disciplineConi',
+        'assicurazioneAcsi',
+        'createdAt',
+        'updatedAt'
+      ]);
+    }
+
     match /soci/{socioId} {
       // PII Isolation: Only admins or verified personal member owners (never anonymous or shared-access accounts) can read
       allow get: if isValidId(socioId) && (isAdmin() || isSocioOwner());
@@ -295,20 +298,22 @@ service cloud.firestore {
       // Query Enforcer: No blanket list reads; no get()/exists() inside list
       allow list: if isAdmin() || isSocioOwner();
 
-      // Create: Verified Google user or alternative-access member submitting their own registration
+      // Create: Admins can create full socio records; verified Google users or alternative-access members can submit their own registration with fixed safe ACSI defaults
       // Shared access email (iscrittidisaster@gmail.com) is strictly rejected from being persisted as a member email by non-admins
-      // Non-admins may only omit or set the exact fixed safe ACSI default values
-      allow create: if canSubmitSocio() &&
+      allow create: if isSignedIn() &&
         isValidId(socioId) &&
-        hasExactSocioKeys(incoming()) &&
-        isValidSocio(incoming()) &&
         incoming().submittedByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        (isAdmin() || (
-          incoming().email.lower() != 'iscrittidisaster@gmail.com' &&
-          isValidPublicAcsiDefaults(incoming())
-        ));
+        incoming().updatedAt == request.time && (
+          (isAdmin() &&
+            hasAdminSocioKeys(incoming()) &&
+            isValidSocio(incoming())) ||
+          (canSubmitSocio() &&
+            hasPublicSocioKeys(incoming()) &&
+            isValidSocio(incoming()) &&
+            incoming().email.lower() != 'iscrittidisaster@gmail.com' &&
+            isValidPublicAcsiDefaults(incoming()))
+        );
 
       // Update: Strictly admins, preserving immutable ownership, legal consents & creation timestamp
       allow update: if isAdmin() &&

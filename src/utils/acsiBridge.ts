@@ -1809,7 +1809,7 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     return Array.isArray(v) ? v.length > 0 : Boolean(v);
   });
   const missing = expected.filter((k) => !done.has(k));
-  console.log('[DIS_ASTER v1.7.1] Compilati:', matched.length, matched, 'Mancanti:', missing, 'Dropdown:', lastDebug);
+  console.log('[DIS_ASTER v1.7.2] Compilati:', matched.length, matched, 'Mancanti:', missing, 'Dropdown:', lastDebug);
   return { filled: matched.length, matched, missing, dropdownDebug: lastDebug };
 })();`;
 }
@@ -1985,9 +1985,9 @@ export async function generateAcsiChromeExtensionZip(): Promise<Blob> {
   const manifest = {
     manifest_version: 3,
     name: 'APS DIS_ASTER ↔ ACSI Online Sync',
-    version: '1.7.1',
+    version: '1.7.2',
     description:
-      'Sincronizza in tempo reale anagrafica, campi ACSI con valori fissi preimpostati (No senza CF, No disabilità, +39, Socio Ordinario, Culturale Ricreativa, 101 - Culturale Ricreativa) e consensi (2.4, 2.5, immagine) tra acsionline.org e APS DIS_ASTER.',
+      'Sincronizza in tempo reale anagrafica, campi ACSI con valori fissi preimpostati (No senza CF, No disabilità, +39, Socio Ordinario, CIRCOLO CULTURALE, 101 - Culturale Ricreativa) e consensi (2.4, 2.5, immagine) tra acsionline.org e APS DIS_ASTER.',
     permissions: ['storage', 'tabs'],
     host_permissions: [
       'https://www.acsionline.org/*',
@@ -3042,7 +3042,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return Array.isArray(v) ? v.length > 0 : Boolean(v);
     });
     const missing = expected.filter((k) => !done.has(k));
-    console.log('[DIS_ASTER v1.7.1] Compilati:', done.size, [...done], 'Mancanti:', missing, 'Dropdown:', lastDebug);
+    console.log('[DIS_ASTER v1.7.2] Compilati:', done.size, [...done], 'Mancanti:', missing, 'Dropdown:', lastDebug);
     showSyncToast(done.size, missing);
   };
 
@@ -3168,7 +3168,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             options: list ? [...list.querySelectorAll('.multiselect__option')].slice(0, 15).map((o) => String(o.textContent || '').trim().slice(0, 50)) : [],
           };
         }
-        const report = JSON.stringify({ url: location.href, version: '1.7.1', specialInputs, listboxes, selects, fields }, null, 2);
+        const report = JSON.stringify({ url: location.href, version: '1.7.2', specialInputs, listboxes, selects, fields }, null, 2);
         sendResponse({ ok: true, report });
       })();
       return true;
@@ -3195,7 +3195,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   </style>
 </head>
 <body>
-  <h1>APS DIS_ASTER ↔ ACSI <span style="font-size:11px;color:#a1a1aa;font-weight:500;">v1.7.1</span></h1>
+  <h1>APS DIS_ASTER ↔ ACSI <span style="font-size:11px;color:#a1a1aa;font-weight:500;">v1.7.2</span></h1>
   <p>Sincronizza automaticamente i campi tra ACSI Online e il modulo tesseramento (con valori fissi preimpostati).</p>
   <div class="card">
     <div class="row">

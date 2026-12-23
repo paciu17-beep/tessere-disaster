@@ -542,10 +542,10 @@ export function AcsiToolsModal({
                     <h3 className="font-semibold text-zinc-100 flex items-center gap-2 flex-wrap">
                       <Chrome className="w-4 h-4 text-amber-400" />
                       <span>Estensione Chrome Bidirezionale (Desktop / ChromeOS Flex)</span>
-                      <span className="text-[11px] font-mono text-amber-300 font-medium">v1.7.1</span>
+                      <span className="text-[11px] font-mono text-amber-300 font-medium">v1.7.2</span>
                     </h3>
                     <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
-                      Quando tieni aperti ACSI Online e questo modulo in due schede di Chrome, si sincronizzano automaticamente anagrafica (Cognome, Nome, Codice Fiscale, Email, Cellulare), i nuovi campi ACSI (Senza CF italiano, Tessera, Disabilità, Certificato medico, Qualifica, Discipline ACSI/CONI, Assicurazione) e le scelte privacy/immagine (2.4, 2.5 e immagine). La versione <strong>1.7.1</strong> abbina direttamente la Tessera disponibile (es. <em>C3066521 - Culturale Ricreativa</em>) e mappa <em>Culturale Ricreativa</em> su <em>CIRCOLO CULTURALE</em> nelle Discipline ACSI.
+                      Quando tieni aperti ACSI Online e questo modulo in due schede di Chrome, si sincronizzano automaticamente anagrafica (Cognome, Nome, Codice Fiscale, Email, Cellulare), i nuovi campi ACSI (Senza CF italiano, Tessera, Disabilità, Certificato medico, Qualifica, Discipline ACSI/CONI, Assicurazione) e le scelte privacy/immagine (2.4, 2.5 e immagine). La versione <strong>1.7.2</strong> usa direttamente <em>CIRCOLO CULTURALE</em> nelle Discipline ACSI e abbina la Tessera disponibile (es. <em>C3066521 - Culturale Ricreativa</em>).
                     </p>
                   </div>
                   <button
@@ -559,7 +559,7 @@ export function AcsiToolsModal({
                     ) : (
                       <Download className="w-4 h-4" />
                     )}
-                    Scarica Estensione Chrome v1.7.1 (.zip)
+                    Scarica Estensione Chrome v1.7.2 (.zip)
                   </button>
                 </div>
 
@@ -570,7 +570,7 @@ export function AcsiToolsModal({
                     <strong>Modalità sviluppatore</strong> in alto a destra.
                   </li>
                   <li>
-                    Clicca <strong>Carica estensione non pacchettizzata</strong> (o l&apos;icona <strong>Ricarica</strong> se era già installata) e verifica la versione <strong>1.7.1</strong>.
+                    Clicca <strong>Carica estensione non pacchettizzata</strong> (o l&apos;icona <strong>Ricarica</strong> se era già installata) e verifica la versione <strong>1.7.2</strong>.
                   </li>
                 </ol>
               </div>

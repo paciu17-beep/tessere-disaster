@@ -194,7 +194,7 @@ service cloud.firestore {
         (!('disciplineAcsi' in data) || (
           data.disciplineAcsi is list &&
           data.disciplineAcsi.size() == 1 &&
-          data.disciplineAcsi[0] == 'Culturale Ricreativa'
+          (data.disciplineAcsi[0] == 'CIRCOLO CULTURALE' || data.disciplineAcsi[0] == 'Culturale Ricreativa')
         )) &&
         (!('assicurazioneAcsi' in data) || data.assicurazioneAcsi == '101 - Culturale Ricreativa');
     }

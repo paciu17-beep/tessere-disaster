@@ -115,7 +115,7 @@ const ACSI_QUALIFICA_OPTIONS = [
 ];
 
 const ACSI_DISCIPLINE_ACSI_OPTIONS = [
-  'Culturale Ricreativa',
+  'CIRCOLO CULTURALE',
   'Attività ricreativa',
   'Musica e Spettacolo',
   'Arti e Cultura',

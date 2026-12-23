@@ -185,7 +185,7 @@
         },
         "disciplineAcsi": {
           "type": "array",
-          "description": "Elenco limitato (max 30) delle Discipline ACSI Praticate (default fisso ['Culturale Ricreativa'] su invio pubblico; modificabile solo Admin)."
+          "description": "Elenco limitato (max 30) delle Discipline ACSI Praticate (default fisso ['CIRCOLO CULTURALE'] su invio pubblico; modificabile solo Admin)."
         },
         "disciplineConi": {
           "type": "array",

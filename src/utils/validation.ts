@@ -19,7 +19,7 @@ export const MAX_ACSI_FIELD_LENGTH = 80;
 export const MAX_ACSI_DISCIPLINES_COUNT = 30;
 export const DEFAULT_ACSI_QUALIFICA = 'Socio Ordinario';
 export const DEFAULT_ACSI_DISCIPLINE_ACSI: readonly string[] = [
-  'Culturale Ricreativa',
+  'CIRCOLO CULTURALE',
 ];
 export const DEFAULT_ACSI_ASSICURAZIONE = '101 - Culturale Ricreativa';
 

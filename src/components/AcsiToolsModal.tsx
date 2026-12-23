@@ -229,6 +229,7 @@ export function AcsiToolsModal({
       {
         source: 'DISASTER_TESSERE_APP',
         type: 'APP_TO_ACSI',
+        force: true,
         data: memberPayload,
       },
       window.location.origin
@@ -541,10 +542,10 @@ export function AcsiToolsModal({
                     <h3 className="font-semibold text-zinc-100 flex items-center gap-2 flex-wrap">
                       <Chrome className="w-4 h-4 text-amber-400" />
                       <span>Estensione Chrome Bidirezionale (Desktop / ChromeOS Flex)</span>
-                      <span className="text-[11px] font-mono text-amber-300 font-medium">v1.4.0</span>
+                      <span className="text-[11px] font-mono text-amber-300 font-medium">v1.5.0</span>
                     </h3>
                     <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
-                      Quando tieni aperti ACSI Online e questo modulo in due schede di Chrome, si sincronizzano automaticamente anagrafica (Cognome, Nome, Codice Fiscale, Email, Cellulare), i nuovi campi ACSI (Senza CF italiano, Tessera, Disabilità, Certificato medico, Qualifica, Discipline ACSI/CONI, Assicurazione) e le scelte privacy/immagine (2.4, 2.5 e immagine). La versione <strong>1.4.0</strong> compila anche i menu a tendina personalizzati (Qualifica, Discipline, Assicurazione, Prefisso +39) con doppio passaggio per i campi dipendenti e mostra un avviso su ACSI con eventuali campi da verificare.
+                      Quando tieni aperti ACSI Online e questo modulo in due schede di Chrome, si sincronizzano automaticamente anagrafica (Cognome, Nome, Codice Fiscale, Email, Cellulare), i nuovi campi ACSI (Senza CF italiano, Tessera, Disabilità, Certificato medico, Qualifica, Discipline ACSI/CONI, Assicurazione) e le scelte privacy/immagine (2.4, 2.5 e immagine). La versione <strong>1.5.0</strong> migliora la ricerca e la selezione nei menu a tendina personalizzati di ACSI (Qualifica, Discipline ACSI, Assicurazione, Tessera, +39) con ricerca interna, attesa caricamento opzioni e invio forzato anche sugli stessi dati.
                     </p>
                   </div>
                   <button
@@ -558,7 +559,7 @@ export function AcsiToolsModal({
                     ) : (
                       <Download className="w-4 h-4" />
                     )}
-                    Scarica Estensione Chrome v1.4.0 (.zip)
+                    Scarica Estensione Chrome v1.5.0 (.zip)
                   </button>
                 </div>
 
@@ -569,7 +570,7 @@ export function AcsiToolsModal({
                     <strong>Modalità sviluppatore</strong> in alto a destra.
                   </li>
                   <li>
-                    Clicca <strong>Carica estensione non pacchettizzata</strong> (o l&apos;icona <strong>Ricarica</strong> se era già installata) e verifica la versione <strong>1.4.0</strong>.
+                    Clicca <strong>Carica estensione non pacchettizzata</strong> (o l&apos;icona <strong>Ricarica</strong> se era già installata) e verifica la versione <strong>1.5.0</strong>.
                   </li>
                 </ol>
               </div>

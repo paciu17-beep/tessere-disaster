@@ -370,6 +370,7 @@ export function LineupArchivio({
       {
         source: 'DISASTER_TESSERE_APP',
         type: 'APP_TO_ACSI',
+        force: true,
         data: payload,
       },
       window.location.origin

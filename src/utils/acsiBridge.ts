@@ -1170,6 +1170,7 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
   const matchOption = (opts, rawVal) => {
     const target = norm(rawVal);
     if (!target) return null;
+    const tokens = target.split(' ').filter((w) => w.length >= 2 || /^\\d+$/.test(w));
     const validOpts = opts.filter((o) => {
       const on = norm(o.textContent || o.value);
       return on.length > 0 && !isPlaceholder(o.textContent || o.value);
@@ -1179,6 +1180,11 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
       validOpts.find((o) => {
         const on = norm(o.textContent);
         return on.includes(target) || (on.length >= 3 && target.includes(on));
+      }) ||
+      validOpts.find((o) => {
+        if (tokens.length < 2) return false;
+        const on = norm(o.textContent);
+        return tokens.every((tk) => on.includes(tk));
       }) ||
       null
     );
@@ -1220,11 +1226,42 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
       return norm(txt).includes('39 italy') || /^\\+39\\b/.test(txt);
     });
   };
+  const TRIGGER_SEL = '[role="combobox"], [aria-haspopup="listbox"], [aria-haspopup="true"], .ng-select-container, .ng-select, .p-dropdown, .p-multiselect, .select2-selection, .v-select, .vs__dropdown-toggle, mat-select, .multiselect__tags, .multiselect, .choices__inner, .dropdown-toggle, .custom-select, .react-select__control, [class*="select__control"], [class*="dropdown-toggle"], [class*="select-trigger"], [class*="dropdown-trigger"], [class*="multiselect"], input[readonly], button, [tabindex="0"]';
+  const isActionBtnText = (tn) => /seleziona tutti|deseleziona|calcola|salva|chiudi|annulla/.test(tn);
+  const findTriggerInside = (scope, lbl) => {
+    if (!scope) return null;
+    const known = [...scope.querySelectorAll(TRIGGER_SEL)].filter((t) => {
+      if (!isVisible(t) || t.tagName === 'SELECT' || t === lbl || t.contains(lbl)) return false;
+      const tn = norm(t.textContent);
+      if (isActionBtnText(tn)) return false;
+      if (t.tagName === 'INPUT' && t.type !== 'text' && t.type !== 'search') return false;
+      if (t.tagName === 'BUTTON' && !tn && !t.querySelector('svg')) return false;
+      return true;
+    });
+    if (known.length > 0) return known[0];
+    const fallback = [...scope.querySelectorAll('div, span, a, p')].filter((t) => {
+      if (!isVisible(t) || t === lbl || t.contains(lbl) || lbl.contains(t)) return false;
+      if (t.querySelector('input[type="radio"], input[type="checkbox"], select')) return false;
+      const tn = norm(t.textContent);
+      if (!tn || tn.length > 60 || isActionBtnText(tn)) return false;
+      const looksPlaceholder = tn.startsWith('seleziona una opzione') || tn.startsWith('seleziona opzione') || tn.startsWith('seleziona un') || tn === 'seleziona';
+      const looksPrefix = tn.includes('39 italy') || /^\\+?39\\b/.test(String(t.textContent || '').trim());
+      if (!looksPlaceholder && !looksPrefix) return false;
+      const r = t.getBoundingClientRect();
+      return r.height >= 20 && r.height <= 80 && r.width >= 60;
+    });
+    if (fallback.length === 0) return null;
+    fallback.sort((a, b) => {
+      const ar = a.getBoundingClientRect();
+      const br = b.getBoundingClientRect();
+      return (ar.width * ar.height) - (br.width * br.height);
+    });
+    return fallback[0];
+  };
   const findCustomTriggerForLabel = (labelMatcher, skipTexts = []) => {
-    const candidates = [...document.querySelectorAll('label, .v-label, .control-label, span, p, div')].filter((el) => {
-      if (!isVisible(el)) return false;
-      const ownLen = el.children.length;
-      if (ownLen > 3) return false;
+    const candidates = [...document.querySelectorAll('label, .v-label, .control-label, strong, b, span, p, div')].filter((el) => {
+      if (!isVisible(el) || el.children.length > 3) return false;
+      if (el.closest('button, [role="option"], [role="listbox"]')) return false;
       const txt = norm(el.textContent);
       if (!txt || txt.length > 70) return false;
       if (skipTexts.some((s) => txt.includes(s))) return false;
@@ -1233,62 +1270,126 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     candidates.sort((a, b) => (a.textContent || '').length - (b.textContent || '').length);
     for (const lbl of candidates) {
       let box = lbl.parentElement;
-      for (let d = 0; d < 4 && box && box !== document.body; d++) {
-        if (box.querySelectorAll('label').length > 2) break;
-        const trigger = [...box.querySelectorAll('[role="combobox"], [aria-haspopup="listbox"], .ng-select-container, .p-dropdown, .p-multiselect, .select2-selection, .v-select, mat-select, button, [tabindex="0"]')].find((t) => {
-          if (!isVisible(t)) return false;
-          const tn = norm(t.textContent);
-          if (/seleziona tutti|deseleziona|calcola|salva|chiudi|annulla/.test(tn)) return false;
-          if (t.tagName === 'SELECT') return false;
-          return true;
-        });
-        if (trigger) return trigger;
+      for (let d = 0; d < 5 && box && box !== document.body; d++) {
+        const lblCount = [...box.querySelectorAll('label')].filter((l) => !l.closest('[role="listbox"], [class*="dropdown-menu"], [class*="options"]')).length;
+        if (lblCount > 3 && d > 1) break;
+        const trig = findTriggerInside(box, lbl) || findTriggerInside(box.nextElementSibling, lbl);
+        if (trig) return { trigger: trig, scope: box };
         box = box.parentElement;
       }
     }
     return null;
   };
-  const pickOpenOverlayOption = (rawVal) => {
+  const OPTION_SEL = '[role="option"], [role="listbox"] li, [role="listbox"] div, .ng-option, .p-dropdown-item, .p-multiselect-item, .select2-results__option, .v-list-item, mat-option, .multiselect__option, .multiselect__element, .choices__item--choice, .vs__dropdown-option, .dropdown-item, [class*="dropdown"] li, [class*="dropdown"] label, [class*="dropdown"] button, [class*="menu"] li, [class*="menu"] div, [class*="option"], [class*="listbox"] div, [class*="list"] li';
+  const ALL_OPT_SCAN = OPTION_SEL + ', li, label, button, div, span, a';
+  const snapshotVisible = () => new Set([...document.querySelectorAll(ALL_OPT_SCAN)].filter((el) => isVisible(el)));
+  const findBestOption = (rawVal, beforeSet, trigger) => {
     const target = norm(rawVal);
-    if (!target) return null;
-    const items = [...document.querySelectorAll('[role="option"], [role="listbox"] li, .ng-option, .p-dropdown-item, .p-multiselect-item, .select2-results__option, .v-list-item, mat-option, [class*="dropdown"] li, [class*="option"], [class*="listbox"] div')].filter((el) => {
-      if (!isVisible(el)) return false;
+    if (!target) return { el: null, count: 0 };
+    const tokens = target.split(' ').filter((w) => w.length >= 2 || /^\\d+$/.test(w));
+    const selItems = [...document.querySelectorAll(OPTION_SEL)].filter((el) => isVisible(el));
+    const newItems = [...document.querySelectorAll('li, label, button, div, span, a')].filter((el) => !beforeSet.has(el) && isVisible(el));
+    const merged = [...new Set([...newItems, ...selItems])].filter((el) => {
+      if (trigger && (el === trigger || el.contains(trigger) || (trigger.contains(el) && !el.closest('[role="listbox"], [class*="menu"], [class*="dropdown-menu"], [class*="options"]')))) return false;
+      if (el.children.length > 6) return false;
       const txt = (el.textContent || '').trim();
-      if (!txt || txt.length > 120) return false;
-      return !isPlaceholder(txt);
+      if (!txt || txt.length > 140) return false;
+      const tn = norm(txt);
+      if (!tn || isPlaceholder(txt) || isActionBtnText(tn)) return false;
+      return true;
     });
-    const exact = items.find((el) => norm(el.textContent) === target);
-    if (exact) return exact;
-    const partial = items.find((el) => {
+    const rank = (arr) => arr.sort((a, b) => {
+      const aNew = beforeSet.has(a) ? 1 : 0;
+      const bNew = beforeSet.has(b) ? 1 : 0;
+      if (aNew !== bNew) return aNew - bNew;
+      if (a.children.length !== b.children.length) return a.children.length - b.children.length;
+      return (a.textContent || '').length - (b.textContent || '').length;
+    });
+    const exact = rank(merged.filter((el) => norm(el.textContent) === target));
+    if (exact.length) return { el: exact[0], count: merged.length };
+    const partial = rank(merged.filter((el) => {
       const on = norm(el.textContent);
       return on.includes(target) || (on.length >= 3 && target.includes(on));
-    });
-    return partial || null;
+    }));
+    if (partial.length) return { el: partial[0], count: merged.length };
+    if (tokens.length >= 2) {
+      const byTokens = rank(merged.filter((el) => {
+        const on = norm(el.textContent);
+        return tokens.every((tk) => on.includes(tk));
+      }));
+      if (byTokens.length) return { el: byTokens[0], count: merged.length };
+    }
+    return { el: null, count: merged.length };
   };
-  const fillCustomDropdown = async (labelMatcher, wantedRaw, isMulti, skipTexts = []) => {
+  const findOverlaySearchInput = (beforeSet, scope) => {
+    const inputs = [...document.querySelectorAll('input[type="text"], input[type="search"], input:not([type])')].filter((i) => isVisible(i) && !i.readOnly);
+    const fresh = inputs.find((i) => !beforeSet.has(i));
+    if (fresh) return fresh;
+    return scope ? inputs.find((i) => scope.contains(i)) || null : null;
+  };
+  const isAlreadySelected = (trigger, scope, val, isMulti) => {
+    const tNorm = norm(trigger.textContent);
+    const vNorm = norm(val);
+    if (!vNorm) return false;
+    if (/^\\+?\\d{1,4}$/.test(String(val).trim())) {
+      return new RegExp('\\\\b' + vNorm + '\\\\b').test(tNorm);
+    }
+    if (!isMulti) return tNorm.includes(vNorm);
+    if (tNorm.includes(vNorm)) return true;
+    return scope ? [...scope.querySelectorAll('span, div, li')].some((c) => c !== trigger && norm(c.textContent) === vNorm) : false;
+  };
+  const closeDropdown = async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    document.body.click();
+    await sleep(100);
+  };
+  const fillCustomDropdown = async (labelMatcher, wantedRaw, isMulti, skipTexts = [], debugLog = null, debugKey = '') => {
     const wanted = (Array.isArray(wantedRaw) ? wantedRaw : [wantedRaw]).map((v) => String(v || '').trim()).filter(Boolean);
     if (!wanted.length) return false;
-    const trigger = findCustomTriggerForLabel(labelMatcher, skipTexts);
-    if (!trigger) return false;
-    const currentNorm = norm(trigger.textContent);
-    if (!isMulti && currentNorm.includes(norm(wanted[0]))) return true;
+    const found = findCustomTriggerForLabel(labelMatcher, skipTexts);
+    if (!found) {
+      if (debugLog) debugLog.push({ field: debugKey, trigger: false });
+      return false;
+    }
+    const { trigger, scope } = found;
+    if (wanted.every((w) => isAlreadySelected(trigger, scope, w, isMulti))) return true;
+    const beforeSet = snapshotVisible();
     fireClick(trigger);
-    await sleep(220);
+    await sleep(180);
     let ok = false;
+    let lastCount = 0;
     for (const val of wanted) {
-      const opt = pickOpenOverlayOption(val);
-      if (opt) {
-        const alreadySel = opt.getAttribute('aria-selected') === 'true' || opt.classList.contains('selected') || opt.classList.contains('p-highlight');
-        if (!alreadySel) fireClick(opt);
+      let hit = null;
+      for (let attempt = 0; attempt < 10; attempt++) {
+        const res = findBestOption(val, beforeSet, trigger);
+        lastCount = res.count;
+        if (res.el) { hit = res.el; break; }
+        await sleep(110);
+      }
+      if (!hit) {
+        const searchEl = findOverlaySearchInput(beforeSet, scope);
+        if (searchEl) {
+          setVal(searchEl, val);
+          await sleep(280);
+          const res2 = findBestOption(val, beforeSet, trigger);
+          lastCount = res2.count;
+          if (res2.el) hit = res2.el;
+        }
+      }
+      if (hit) {
+        const cb = hit.tagName === 'INPUT' && hit.type === 'checkbox' ? hit : hit.querySelector?.('input[type="checkbox"]');
+        if (cb) {
+          if (!cb.checked) fireClick(cb);
+        } else {
+          const alreadySel = hit.getAttribute('aria-selected') === 'true' || hit.classList.contains('selected') || hit.classList.contains('p-highlight') || hit.classList.contains('active');
+          if (!alreadySel) fireClick(hit);
+        }
         ok = true;
-        await sleep(120);
+        await sleep(160);
       }
     }
-    if (isMulti) {
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      document.body.click();
-      await sleep(80);
-    }
+    if (isMulti || !ok) await closeDropdown();
+    if (debugLog) debugLog.push({ field: debugKey, trigger: true, tag: trigger.tagName, cls: String(trigger.className || '').slice(0, 60), ok, optionsSeen: lastCount });
     return ok;
   };
   const toBoolChoice = (val) => {
@@ -1421,16 +1522,18 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
         done.add(topic);
       }
     }
-    if (!done.has('prefisso') && await fillCustomDropdown((t) => t.includes('cellulare') || t.includes('prefiss'), phoneParts.prefix || '+39', false)) done.add('prefisso');
-    if (!done.has('tipoTesseraAcsi') && data.tipoTesseraAcsi && await fillCustomDropdown((t) => /\\btessera\\b/.test(t), data.tipoTesseraAcsi, false, ['numero', 'altra', 'tesserato', 'inserimento'])) done.add('tipoTesseraAcsi');
-    if (!done.has('qualificaAcsi') && data.qualificaAcsi && await fillCustomDropdown((t) => t.includes('qualifica'), data.qualificaAcsi, false)) done.add('qualificaAcsi');
-    if (!done.has('disciplineAcsi') && data.disciplineAcsi?.length && await fillCustomDropdown((t) => t.includes('discipline acsi') || t.includes('disciplina acsi'), data.disciplineAcsi, true)) done.add('disciplineAcsi');
-    if (!done.has('disciplineConi') && data.disciplineConi?.length && await fillCustomDropdown((t) => t.includes('discipline coni') || t.includes('disciplina coni'), data.disciplineConi, true)) done.add('disciplineConi');
-    if (!done.has('assicurazioneAcsi') && data.assicurazioneAcsi && await fillCustomDropdown((t) => t.includes('assicurazione') || t.includes('polizza'), data.assicurazioneAcsi, false)) done.add('assicurazioneAcsi');
+    const debugLog = [];
+    if (!done.has('prefisso') && await fillCustomDropdown((t) => t.includes('cellulare') || t.includes('prefiss'), phoneParts.prefix || '+39', false, [], debugLog, 'prefisso')) done.add('prefisso');
+    if (!done.has('tipoTesseraAcsi') && data.tipoTesseraAcsi && await fillCustomDropdown((t) => /\\btessera\\b/.test(t), data.tipoTesseraAcsi, false, ['numero', 'altra', 'tesserato', 'inserimento'], debugLog, 'tipoTesseraAcsi')) done.add('tipoTesseraAcsi');
+    if (!done.has('qualificaAcsi') && data.qualificaAcsi && await fillCustomDropdown((t) => t.includes('qualifica'), data.qualificaAcsi, false, [], debugLog, 'qualificaAcsi')) done.add('qualificaAcsi');
+    if (!done.has('disciplineAcsi') && data.disciplineAcsi?.length && await fillCustomDropdown((t) => t.includes('discipline acsi') || t.includes('disciplina acsi'), data.disciplineAcsi, true, [], debugLog, 'disciplineAcsi')) done.add('disciplineAcsi');
+    if (!done.has('disciplineConi') && data.disciplineConi?.length && await fillCustomDropdown((t) => t.includes('discipline coni') || t.includes('disciplina coni'), data.disciplineConi, true, [], debugLog, 'disciplineConi')) done.add('disciplineConi');
+    if (!done.has('assicurazioneAcsi') && data.assicurazioneAcsi && await fillCustomDropdown((t) => t.includes('assicurazione') || t.includes('polizza'), data.assicurazioneAcsi, false, [], debugLog, 'assicurazioneAcsi')) done.add('assicurazioneAcsi');
+    return debugLog;
   };
   await runPass();
-  await sleep(350);
-  await runPass();
+  await sleep(400);
+  const lastDebug = await runPass();
   const matched = [...done];
   const expected = ['cognome', 'nome', 'cf', 'email', 'telefono', 'senzaCfItaliano', 'personaConDisabilita', 'qualificaAcsi', 'disciplineAcsi', 'assicurazioneAcsi', 'consenso24', 'consenso25', 'autorizzazioneImmagine'].filter((k) => {
     if (k === 'senzaCfItaliano' || k === 'personaConDisabilita') return true;
@@ -1438,8 +1541,8 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     return Array.isArray(v) ? v.length > 0 : Boolean(v);
   });
   const missing = expected.filter((k) => !done.has(k));
-  console.log('[DIS_ASTER] Compilati:', matched.length, matched, 'Mancanti:', missing);
-  return { filled: matched.length, matched, missing };
+  console.log('[DIS_ASTER v1.5.0] Compilati:', matched.length, matched, 'Mancanti:', missing, 'Dropdown:', lastDebug);
+  return { filled: matched.length, matched, missing, dropdownDebug: lastDebug };
 })();`;
 }
 
@@ -1614,7 +1717,7 @@ export async function generateAcsiChromeExtensionZip(): Promise<Blob> {
   const manifest = {
     manifest_version: 3,
     name: 'APS DIS_ASTER ↔ ACSI Online Sync',
-    version: '1.4.0',
+    version: '1.5.0',
     description:
       'Sincronizza in tempo reale anagrafica, campi ACSI con valori fissi preimpostati (No senza CF, No disabilità, +39, Socio Ordinario, Culturale Ricreativa, 101 - Culturale Ricreativa) e consensi (2.4, 2.5, immagine) tra acsionline.org e APS DIS_ASTER.',
     permissions: ['storage', 'tabs'],
@@ -1682,7 +1785,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             chrome.tabs.sendMessage(tab.id, {
               type: 'APPLY_SYNC_DATA',
               direction: msg.direction,
-              data: msg.data
+              data: msg.data,
+              force: Boolean(msg.force)
             }).catch(() => {});
           }
         });
@@ -1878,6 +1982,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
     const target = norm(Array.isArray(rawVal) ? rawVal[0] : rawVal);
     if (!target) return false;
+    const tokens = target.split(' ').filter((w) => w.length >= 2 || /^\\d+$/.test(w));
     const validOpts = opts.filter((o) => {
       const on = norm(o.textContent || o.value);
       return on.length > 0 && !isPlaceholder(o.textContent || o.value);
@@ -1887,6 +1992,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       validOpts.find((o) => {
         const on = norm(o.textContent);
         return on.includes(target) || (on.length >= 3 && target.includes(on));
+      }) ||
+      validOpts.find((o) => {
+        if (tokens.length < 2) return false;
+        const on = norm(o.textContent);
+        return tokens.every((tk) => on.includes(tk));
       });
     if (!found) return false;
     if (el.value === found.value) return true;
@@ -1899,9 +2009,44 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   };
 
+  const TRIGGER_SEL = '[role="combobox"], [aria-haspopup="listbox"], [aria-haspopup="true"], .ng-select-container, .ng-select, .p-dropdown, .p-multiselect, .select2-selection, .v-select, .vs__dropdown-toggle, mat-select, .multiselect__tags, .multiselect, .choices__inner, .dropdown-toggle, .custom-select, .react-select__control, [class*="select__control"], [class*="dropdown-toggle"], [class*="select-trigger"], [class*="dropdown-trigger"], [class*="multiselect"], input[readonly], button, [tabindex="0"]';
+  const isActionBtnText = (tn) => /seleziona tutti|deseleziona|calcola|salva|chiudi|annulla/.test(tn);
+
+  const findTriggerInside = (scope, lbl) => {
+    if (!scope) return null;
+    const known = [...scope.querySelectorAll(TRIGGER_SEL)].filter((t) => {
+      if (!isVisible(t) || t.tagName === 'SELECT' || t === lbl || t.contains(lbl)) return false;
+      const tn = norm(t.textContent);
+      if (isActionBtnText(tn)) return false;
+      if (t.tagName === 'INPUT' && t.type !== 'text' && t.type !== 'search') return false;
+      if (t.tagName === 'BUTTON' && !tn && !t.querySelector('svg')) return false;
+      return true;
+    });
+    if (known.length > 0) return known[0];
+    const fallback = [...scope.querySelectorAll('div, span, a, p')].filter((t) => {
+      if (!isVisible(t) || t === lbl || t.contains(lbl) || lbl.contains(t)) return false;
+      if (t.querySelector('input[type="radio"], input[type="checkbox"], select')) return false;
+      const tn = norm(t.textContent);
+      if (!tn || tn.length > 60 || isActionBtnText(tn)) return false;
+      const looksPlaceholder = tn.startsWith('seleziona una opzione') || tn.startsWith('seleziona opzione') || tn.startsWith('seleziona un') || tn === 'seleziona';
+      const looksPrefix = tn.includes('39 italy') || /^\\+?39\\b/.test(String(t.textContent || '').trim());
+      if (!looksPlaceholder && !looksPrefix) return false;
+      const r = t.getBoundingClientRect();
+      return r.height >= 20 && r.height <= 80 && r.width >= 60;
+    });
+    if (fallback.length === 0) return null;
+    fallback.sort((a, b) => {
+      const ar = a.getBoundingClientRect();
+      const br = b.getBoundingClientRect();
+      return (ar.width * ar.height) - (br.width * br.height);
+    });
+    return fallback[0];
+  };
+
   const findCustomTriggerForLabel = (labelMatcher, skipTexts = []) => {
-    const candidates = [...document.querySelectorAll('label, .v-label, .control-label, span, p, div')].filter((el) => {
+    const candidates = [...document.querySelectorAll('label, .v-label, .control-label, strong, b, span, p, div')].filter((el) => {
       if (!isVisible(el) || el.children.length > 3) return false;
+      if (el.closest('button, [role="option"], [role="listbox"]')) return false;
       const txt = norm(el.textContent);
       if (!txt || txt.length > 70) return false;
       if (skipTexts.some((s) => txt.includes(s))) return false;
@@ -1910,61 +2055,132 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     candidates.sort((a, b) => (a.textContent || '').length - (b.textContent || '').length);
     for (const lbl of candidates) {
       let box = lbl.parentElement;
-      for (let d = 0; d < 4 && box && box !== document.body; d++) {
-        if (box.querySelectorAll('label').length > 2) break;
-        const trigger = [...box.querySelectorAll('[role="combobox"], [aria-haspopup="listbox"], .ng-select-container, .p-dropdown, .p-multiselect, .select2-selection, .v-select, mat-select, button, [tabindex="0"]')].find((t) => {
-          if (!isVisible(t) || t.tagName === 'SELECT') return false;
-          const tn = norm(t.textContent);
-          return !/seleziona tutti|deseleziona|calcola|salva|chiudi|annulla/.test(tn);
-        });
-        if (trigger) return trigger;
+      for (let d = 0; d < 5 && box && box !== document.body; d++) {
+        const lblCount = [...box.querySelectorAll('label')].filter((l) => !l.closest('[role="listbox"], [class*="dropdown-menu"], [class*="options"]')).length;
+        if (lblCount > 3 && d > 1) break;
+        const trig = findTriggerInside(box, lbl) || findTriggerInside(box.nextElementSibling, lbl);
+        if (trig) return { trigger: trig, scope: box };
         box = box.parentElement;
       }
     }
     return null;
   };
 
-  const pickOpenOverlayOption = (rawVal) => {
+  const OPTION_SEL = '[role="option"], [role="listbox"] li, [role="listbox"] div, .ng-option, .p-dropdown-item, .p-multiselect-item, .select2-results__option, .v-list-item, mat-option, .multiselect__option, .multiselect__element, .choices__item--choice, .vs__dropdown-option, .dropdown-item, [class*="dropdown"] li, [class*="dropdown"] label, [class*="dropdown"] button, [class*="menu"] li, [class*="menu"] div, [class*="option"], [class*="listbox"] div, [class*="list"] li';
+  const ALL_OPT_SCAN = OPTION_SEL + ', li, label, button, div, span, a';
+  const snapshotVisible = () => new Set([...document.querySelectorAll(ALL_OPT_SCAN)].filter((el) => isVisible(el)));
+
+  const findBestOption = (rawVal, beforeSet, trigger) => {
     const target = norm(rawVal);
-    if (!target) return null;
-    const items = [...document.querySelectorAll('[role="option"], [role="listbox"] li, .ng-option, .p-dropdown-item, .p-multiselect-item, .select2-results__option, .v-list-item, mat-option, [class*="dropdown"] li, [class*="option"], [class*="listbox"] div')].filter((el) => {
-      if (!isVisible(el)) return false;
+    if (!target) return { el: null, count: 0 };
+    const tokens = target.split(' ').filter((w) => w.length >= 2 || /^\\d+$/.test(w));
+    const selItems = [...document.querySelectorAll(OPTION_SEL)].filter((el) => isVisible(el));
+    const newItems = [...document.querySelectorAll('li, label, button, div, span, a')].filter((el) => !beforeSet.has(el) && isVisible(el));
+    const merged = [...new Set([...newItems, ...selItems])].filter((el) => {
+      if (trigger && (el === trigger || el.contains(trigger) || (trigger.contains(el) && !el.closest('[role="listbox"], [class*="menu"], [class*="dropdown-menu"], [class*="options"]')))) return false;
+      if (el.children.length > 6) return false;
       const txt = (el.textContent || '').trim();
-      return txt.length > 0 && txt.length <= 120 && !isPlaceholder(txt);
+      if (!txt || txt.length > 140) return false;
+      const tn = norm(txt);
+      if (!tn || isPlaceholder(txt) || isActionBtnText(tn)) return false;
+      return true;
     });
-    return (
-      items.find((el) => norm(el.textContent) === target) ||
-      items.find((el) => {
+    const rank = (arr) => arr.sort((a, b) => {
+      const aNew = beforeSet.has(a) ? 1 : 0;
+      const bNew = beforeSet.has(b) ? 1 : 0;
+      if (aNew !== bNew) return aNew - bNew;
+      if (a.children.length !== b.children.length) return a.children.length - b.children.length;
+      return (a.textContent || '').length - (b.textContent || '').length;
+    });
+    const exact = rank(merged.filter((el) => norm(el.textContent) === target));
+    if (exact.length) return { el: exact[0], count: merged.length };
+    const partial = rank(merged.filter((el) => {
+      const on = norm(el.textContent);
+      return on.includes(target) || (on.length >= 3 && target.includes(on));
+    }));
+    if (partial.length) return { el: partial[0], count: merged.length };
+    if (tokens.length >= 2) {
+      const byTokens = rank(merged.filter((el) => {
         const on = norm(el.textContent);
-        return on.includes(target) || (on.length >= 3 && target.includes(on));
-      }) ||
-      null
-    );
+        return tokens.every((tk) => on.includes(tk));
+      }));
+      if (byTokens.length) return { el: byTokens[0], count: merged.length };
+    }
+    return { el: null, count: merged.length };
   };
 
-  const fillCustomDropdown = async (labelMatcher, wantedRaw, isMulti, skipTexts = []) => {
+  const findOverlaySearchInput = (beforeSet, scope) => {
+    const inputs = [...document.querySelectorAll('input[type="text"], input[type="search"], input:not([type])')].filter((i) => isVisible(i) && !i.readOnly);
+    const fresh = inputs.find((i) => !beforeSet.has(i));
+    if (fresh) return fresh;
+    return scope ? inputs.find((i) => scope.contains(i)) || null : null;
+  };
+
+  const isAlreadySelected = (trigger, scope, val, isMulti) => {
+    const tNorm = norm(trigger.textContent);
+    const vNorm = norm(val);
+    if (!vNorm) return false;
+    if (/^\\+?\\d{1,4}$/.test(String(val).trim())) {
+      return new RegExp('\\\\b' + vNorm + '\\\\b').test(tNorm);
+    }
+    if (!isMulti) return tNorm.includes(vNorm);
+    if (tNorm.includes(vNorm)) return true;
+    return scope ? [...scope.querySelectorAll('span, div, li')].some((c) => c !== trigger && norm(c.textContent) === vNorm) : false;
+  };
+
+  const closeDropdown = async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    document.body.click();
+    await sleep(100);
+  };
+
+  const fillCustomDropdown = async (labelMatcher, wantedRaw, isMulti, skipTexts = [], debugLog = null, debugKey = '') => {
     const wanted = (Array.isArray(wantedRaw) ? wantedRaw : [wantedRaw]).map((v) => String(v || '').trim()).filter(Boolean);
     if (!wanted.length) return false;
-    const trigger = findCustomTriggerForLabel(labelMatcher, skipTexts);
-    if (!trigger) return false;
-    if (!isMulti && norm(trigger.textContent).includes(norm(wanted[0]))) return true;
+    const found = findCustomTriggerForLabel(labelMatcher, skipTexts);
+    if (!found) {
+      if (debugLog) debugLog.push({ field: debugKey, trigger: false });
+      return false;
+    }
+    const { trigger, scope } = found;
+    if (wanted.every((w) => isAlreadySelected(trigger, scope, w, isMulti))) return true;
+    const beforeSet = snapshotVisible();
     fireClick(trigger);
-    await sleep(220);
+    await sleep(180);
     let ok = false;
+    let lastCount = 0;
     for (const val of wanted) {
-      const opt = pickOpenOverlayOption(val);
-      if (opt) {
-        const alreadySel = opt.getAttribute('aria-selected') === 'true' || opt.classList.contains('selected') || opt.classList.contains('p-highlight');
-        if (!alreadySel) fireClick(opt);
+      let hit = null;
+      for (let attempt = 0; attempt < 10; attempt++) {
+        const res = findBestOption(val, beforeSet, trigger);
+        lastCount = res.count;
+        if (res.el) { hit = res.el; break; }
+        await sleep(110);
+      }
+      if (!hit) {
+        const searchEl = findOverlaySearchInput(beforeSet, scope);
+        if (searchEl) {
+          setNativeValue(searchEl, val);
+          await sleep(280);
+          const res2 = findBestOption(val, beforeSet, trigger);
+          lastCount = res2.count;
+          if (res2.el) hit = res2.el;
+        }
+      }
+      if (hit) {
+        const cb = hit.tagName === 'INPUT' && hit.type === 'checkbox' ? hit : hit.querySelector?.('input[type="checkbox"]');
+        if (cb) {
+          if (!cb.checked) fireClick(cb);
+        } else {
+          const alreadySel = hit.getAttribute('aria-selected') === 'true' || hit.classList.contains('selected') || hit.classList.contains('p-highlight') || hit.classList.contains('active');
+          if (!alreadySel) fireClick(hit);
+        }
         ok = true;
-        await sleep(120);
+        await sleep(160);
       }
     }
-    if (isMulti) {
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      document.body.click();
-      await sleep(80);
-    }
+    if (isMulti || !ok) await closeDropdown();
+    if (debugLog) debugLog.push({ field: debugKey, trigger: true, tag: trigger.tagName, cls: String(trigger.className || '').slice(0, 60), ok, optionsSeen: lastCount });
     return ok;
   };
 
@@ -2217,17 +2433,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           done.add(topic);
         }
       }
-      if (!done.has('prefisso') && await fillCustomDropdown((t) => t.includes('cellulare') || t.includes('prefiss'), phoneParts.prefix || '+39', false)) done.add('prefisso');
-      if (!done.has('tipoTesseraAcsi') && data.tipoTesseraAcsi && await fillCustomDropdown((t) => /\\btessera\\b/.test(t), data.tipoTesseraAcsi, false, ['numero', 'altra', 'tesserato', 'inserimento'])) done.add('tipoTesseraAcsi');
-      if (!done.has('qualificaAcsi') && data.qualificaAcsi && await fillCustomDropdown((t) => t.includes('qualifica'), data.qualificaAcsi, false)) done.add('qualificaAcsi');
-      if (!done.has('disciplineAcsi') && Array.isArray(data.disciplineAcsi) && data.disciplineAcsi.length > 0 && await fillCustomDropdown((t) => t.includes('discipline acsi') || t.includes('disciplina acsi'), data.disciplineAcsi, true)) done.add('disciplineAcsi');
-      if (!done.has('disciplineConi') && Array.isArray(data.disciplineConi) && data.disciplineConi.length > 0 && await fillCustomDropdown((t) => t.includes('discipline coni') || t.includes('disciplina coni'), data.disciplineConi, true)) done.add('disciplineConi');
-      if (!done.has('assicurazioneAcsi') && data.assicurazioneAcsi && await fillCustomDropdown((t) => t.includes('assicurazione') || t.includes('polizza'), data.assicurazioneAcsi, false)) done.add('assicurazioneAcsi');
+      const debugLog = [];
+      if (!done.has('prefisso') && await fillCustomDropdown((t) => t.includes('cellulare') || t.includes('prefiss'), phoneParts.prefix || '+39', false, [], debugLog, 'prefisso')) done.add('prefisso');
+      if (!done.has('tipoTesseraAcsi') && data.tipoTesseraAcsi && await fillCustomDropdown((t) => /\\btessera\\b/.test(t), data.tipoTesseraAcsi, false, ['numero', 'altra', 'tesserato', 'inserimento'], debugLog, 'tipoTesseraAcsi')) done.add('tipoTesseraAcsi');
+      if (!done.has('qualificaAcsi') && data.qualificaAcsi && await fillCustomDropdown((t) => t.includes('qualifica'), data.qualificaAcsi, false, [], debugLog, 'qualificaAcsi')) done.add('qualificaAcsi');
+      if (!done.has('disciplineAcsi') && Array.isArray(data.disciplineAcsi) && data.disciplineAcsi.length > 0 && await fillCustomDropdown((t) => t.includes('discipline acsi') || t.includes('disciplina acsi'), data.disciplineAcsi, true, [], debugLog, 'disciplineAcsi')) done.add('disciplineAcsi');
+      if (!done.has('disciplineConi') && Array.isArray(data.disciplineConi) && data.disciplineConi.length > 0 && await fillCustomDropdown((t) => t.includes('discipline coni') || t.includes('disciplina coni'), data.disciplineConi, true, [], debugLog, 'disciplineConi')) done.add('disciplineConi');
+      if (!done.has('assicurazioneAcsi') && data.assicurazioneAcsi && await fillCustomDropdown((t) => t.includes('assicurazione') || t.includes('polizza'), data.assicurazioneAcsi, false, [], debugLog, 'assicurazioneAcsi')) done.add('assicurazioneAcsi');
+      return debugLog;
     };
 
     await runPass();
-    await sleep(350);
-    await runPass();
+    await sleep(400);
+    const lastDebug = await runPass();
     suppressUntil = Date.now() + 700;
 
     const expected = ['cognome', 'nome', 'cf', 'email', 'telefono', 'senzaCfItaliano', 'personaConDisabilita', 'qualificaAcsi', 'disciplineAcsi', 'assicurazioneAcsi', 'consenso24', 'consenso25', 'autorizzazioneImmagine'].filter((k) => {
@@ -2236,6 +2454,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return Array.isArray(v) ? v.length > 0 : Boolean(v);
     });
     const missing = expected.filter((k) => !done.has(k));
+    console.log('[DIS_ASTER v1.5.0] Compilati:', done.size, [...done], 'Mancanti:', missing, 'Dropdown:', lastDebug);
     showSyncToast(done.size, missing);
   };
 
@@ -2281,9 +2500,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (!payload || payload.source !== 'DISASTER_TESSERE_APP' || payload.type !== 'APP_TO_ACSI') return;
       if (Date.now() < suppressUntil) return;
       const fp = fingerprint(payload.data);
-      if (fp === lastFingerprint) return;
+      if (!payload.force && fp === lastFingerprint) return;
       lastFingerprint = fp;
-      chrome.runtime.sendMessage({ type: 'SYNC_UPDATE', direction: 'APP_TO_ACSI', data: payload.data }).catch(() => {});
+      chrome.runtime.sendMessage({ type: 'SYNC_UPDATE', direction: 'APP_TO_ACSI', force: Boolean(payload.force), data: payload.data }).catch(() => {});
     });
   }
 
@@ -2331,7 +2550,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   </style>
 </head>
 <body>
-  <h1>APS DIS_ASTER ↔ ACSI <span style="font-size:11px;color:#a1a1aa;font-weight:500;">v1.4.0</span></h1>
+  <h1>APS DIS_ASTER ↔ ACSI <span style="font-size:11px;color:#a1a1aa;font-weight:500;">v1.5.0</span></h1>
   <p>Sincronizza automaticamente i campi tra ACSI Online e il modulo tesseramento (con valori fissi preimpostati).</p>
   <div class="card">
     <div class="row">

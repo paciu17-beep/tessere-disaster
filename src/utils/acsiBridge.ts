@@ -1075,10 +1075,22 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     autorizzazioneImmagine: member.autorizzazioneImmagine || '',
   };
 
-  return `(() => {
+  return `(async () => {
   const data = ${JSON.stringify(payload)};
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const norm = (s) => String(s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   const esc = (v) => (typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(v) : String(v).replace(/"/g, '\\\\"'));
+  const isVisible = (el) => {
+    if (!el || !el.getBoundingClientRect) return false;
+    const st = window.getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const isPlaceholder = (txt) => {
+    const n = norm(txt);
+    return !n || n.startsWith('seleziona') || n === 'scegli' || n === 'nessuna' || n === 'nessuno' || n === 'tutti';
+  };
   const toIsoDate = (raw) => {
     const s = String(raw || '').trim();
     if (/^\\d{4}-\\d{2}-\\d{2}$/.test(s)) return s;
@@ -1097,15 +1109,33 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     const m = t.match(/^(\\+\\d{1,4})\\s*(.*)$/);
     return m ? { prefix: m[1], local: m[2] } : { prefix: '+39', local: t };
   };
+  const findFieldContainer = (el) => {
+    let cur = el.parentElement;
+    let best = el.parentElement;
+    for (let i = 0; i < 4 && cur && cur !== document.body; i++) {
+      const inputsCount = cur.querySelectorAll('input:not([type=hidden]):not([type=radio]):not([type=checkbox]), select').length;
+      if (inputsCount > 2) break;
+      best = cur;
+      const lbl = cur.querySelector(':scope > label, :scope > div > label, :scope > span > label, .v-label, .control-label');
+      if (lbl && norm(lbl.textContent)) break;
+      cur = cur.parentElement;
+    }
+    return best;
+  };
   const labelFor = (el) => {
     const id = el.id ? document.querySelector('label[for="' + esc(el.id) + '"]') : null;
     const parentLabel = el.closest('label');
-    const formGroup = el.closest('.form-group, .v-input, .v-text-field, .el-form-item, .col, td, div');
-    const groupLabel = formGroup ? formGroup.querySelector('label, .v-label, .control-label') : null;
+    const container = findFieldContainer(el);
+    const groupLabel = container ? container.querySelector('label, .v-label, .control-label') : null;
+    const prevLbl = container && container.previousElementSibling && /label|span|p|div/i.test(container.previousElementSibling.tagName)
+      && (container.previousElementSibling.textContent || '').trim().length <= 80
+      ? container.previousElementSibling.textContent
+      : '';
     return norm([
       id?.textContent,
       parentLabel?.textContent,
       groupLabel?.textContent,
+      !id && !parentLabel && !groupLabel ? prevLbl : '',
       el.getAttribute('placeholder'),
       el.getAttribute('aria-label'),
       el.getAttribute('formcontrolname'),
@@ -1114,26 +1144,43 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
       el.id,
     ].filter(Boolean).join(' '));
   };
+  const fireClick = (el) => {
+    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+    el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    el.click();
+  };
   const setVal = (el, val) => {
     if (!el || val === undefined || val === null || val === '') return false;
     if (el.tagName === 'SELECT') return setSelectVal(el, val);
     const next = el.type === 'date' ? toIsoDate(val) : (el.type === 'text' && /data/i.test(labelFor(el)) ? toItDate(val) : String(val));
     if (!next) return false;
+    el.focus?.();
     const proto = HTMLInputElement.prototype;
     const desc = Object.getOwnPropertyDescriptor(proto, 'value');
     if (desc && desc.set) desc.set.call(el, next);
     else el.value = next;
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
     el.dispatchEvent(new Event('blur', { bubbles: true }));
     return true;
   };
   const matchOption = (opts, rawVal) => {
     const target = norm(rawVal);
     if (!target) return null;
+    const validOpts = opts.filter((o) => {
+      const on = norm(o.textContent || o.value);
+      return on.length > 0 && !isPlaceholder(o.textContent || o.value);
+    });
     return (
-      opts.find((o) => norm(o.value) === target || norm(o.textContent) === target) ||
-      opts.find((o) => o.value !== '' && (norm(o.textContent).includes(target) || target.includes(norm(o.textContent))))
+      validOpts.find((o) => norm(o.value) === target || norm(o.textContent) === target) ||
+      validOpts.find((o) => {
+        const on = norm(o.textContent);
+        return on.includes(target) || (on.length >= 3 && target.includes(on));
+      }) ||
+      null
     );
   };
   const setSelectVal = (el, rawVal) => {
@@ -1143,7 +1190,8 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
       const wanted = rawVal.map((v) => norm(v)).filter(Boolean);
       let changed = false;
       for (const opt of opts) {
-        const match = opt.value !== '' && wanted.some((w) => norm(opt.value) === w || norm(opt.textContent) === w || norm(opt.textContent).includes(w));
+        const on = norm(opt.textContent || opt.value);
+        const match = opt.value !== '' && on.length > 0 && !isPlaceholder(opt.textContent || opt.value) && wanted.some((w) => norm(opt.value) === w || on === w || on.includes(w));
         if (opt.selected !== match) { opt.selected = match; changed = true; }
       }
       if (changed) {
@@ -1151,10 +1199,11 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
         el.dispatchEvent(new Event('change', { bubbles: true }));
         el.dispatchEvent(new Event('blur', { bubbles: true }));
       }
-      return changed || wanted.length > 0;
+      return changed || opts.some((o) => o.selected && !isPlaceholder(o.textContent || o.value));
     }
     const found = matchOption(opts, Array.isArray(rawVal) ? rawVal[0] : rawVal);
     if (!found) return false;
+    if (el.value === found.value) return true;
     const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
     if (desc && desc.set) desc.set.call(el, found.value);
     else el.value = found.value;
@@ -1162,6 +1211,85 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     el.dispatchEvent(new Event('change', { bubbles: true }));
     el.dispatchEvent(new Event('blur', { bubbles: true }));
     return true;
+  };
+  const isPhonePrefixSelect = (el, hint) => {
+    if (el.tagName !== 'SELECT') return false;
+    if (hint.includes('prefiss')) return true;
+    return [...el.options].some((o) => {
+      const txt = String(o.textContent || o.value || '').trim();
+      return norm(txt).includes('39 italy') || /^\\+39\\b/.test(txt);
+    });
+  };
+  const findCustomTriggerForLabel = (labelMatcher, skipTexts = []) => {
+    const candidates = [...document.querySelectorAll('label, .v-label, .control-label, span, p, div')].filter((el) => {
+      if (!isVisible(el)) return false;
+      const ownLen = el.children.length;
+      if (ownLen > 3) return false;
+      const txt = norm(el.textContent);
+      if (!txt || txt.length > 70) return false;
+      if (skipTexts.some((s) => txt.includes(s))) return false;
+      return labelMatcher(txt);
+    });
+    candidates.sort((a, b) => (a.textContent || '').length - (b.textContent || '').length);
+    for (const lbl of candidates) {
+      let box = lbl.parentElement;
+      for (let d = 0; d < 4 && box && box !== document.body; d++) {
+        if (box.querySelectorAll('label').length > 2) break;
+        const trigger = [...box.querySelectorAll('[role="combobox"], [aria-haspopup="listbox"], .ng-select-container, .p-dropdown, .p-multiselect, .select2-selection, .v-select, mat-select, button, [tabindex="0"]')].find((t) => {
+          if (!isVisible(t)) return false;
+          const tn = norm(t.textContent);
+          if (/seleziona tutti|deseleziona|calcola|salva|chiudi|annulla/.test(tn)) return false;
+          if (t.tagName === 'SELECT') return false;
+          return true;
+        });
+        if (trigger) return trigger;
+        box = box.parentElement;
+      }
+    }
+    return null;
+  };
+  const pickOpenOverlayOption = (rawVal) => {
+    const target = norm(rawVal);
+    if (!target) return null;
+    const items = [...document.querySelectorAll('[role="option"], [role="listbox"] li, .ng-option, .p-dropdown-item, .p-multiselect-item, .select2-results__option, .v-list-item, mat-option, [class*="dropdown"] li, [class*="option"], [class*="listbox"] div')].filter((el) => {
+      if (!isVisible(el)) return false;
+      const txt = (el.textContent || '').trim();
+      if (!txt || txt.length > 120) return false;
+      return !isPlaceholder(txt);
+    });
+    const exact = items.find((el) => norm(el.textContent) === target);
+    if (exact) return exact;
+    const partial = items.find((el) => {
+      const on = norm(el.textContent);
+      return on.includes(target) || (on.length >= 3 && target.includes(on));
+    });
+    return partial || null;
+  };
+  const fillCustomDropdown = async (labelMatcher, wantedRaw, isMulti, skipTexts = []) => {
+    const wanted = (Array.isArray(wantedRaw) ? wantedRaw : [wantedRaw]).map((v) => String(v || '').trim()).filter(Boolean);
+    if (!wanted.length) return false;
+    const trigger = findCustomTriggerForLabel(labelMatcher, skipTexts);
+    if (!trigger) return false;
+    const currentNorm = norm(trigger.textContent);
+    if (!isMulti && currentNorm.includes(norm(wanted[0]))) return true;
+    fireClick(trigger);
+    await sleep(220);
+    let ok = false;
+    for (const val of wanted) {
+      const opt = pickOpenOverlayOption(val);
+      if (opt) {
+        const alreadySel = opt.getAttribute('aria-selected') === 'true' || opt.classList.contains('selected') || opt.classList.contains('p-highlight');
+        if (!alreadySel) fireClick(opt);
+        ok = true;
+        await sleep(120);
+      }
+    }
+    if (isMulti) {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      document.body.click();
+      await sleep(80);
+    }
+    return ok;
   };
   const toBoolChoice = (val) => {
     if (typeof val === 'boolean') return val ? 'si' : 'no';
@@ -1250,60 +1378,68 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     return true;
   };
   const phoneParts = splitPhone(data.telefono);
-  const inputs = [...document.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select')];
-  let filled = 0;
-  const matched = [];
-  const isPhonePrefixSelect = (el, hint) => {
-    if (el.tagName !== 'SELECT') return false;
-    if (hint.includes('prefiss')) return true;
-    return [...el.options].some((o) => {
-      const txt = String(o.textContent || o.value || '').trim();
-      return norm(txt).includes('39 italy') || /^\\+39\\b/.test(txt);
-    });
+  const done = new Set();
+  const runPass = async () => {
+    const inputs = [...document.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select')];
+    for (const el of inputs) {
+      if (!isVisible(el)) continue;
+      const hint = labelFor(el);
+      if (!hint && !isPhonePrefixSelect(el, '')) continue;
+      if (isPhonePrefixSelect(el, hint)) {
+        if (!done.has('prefisso') && setSelectVal(el, phoneParts.prefix || '+39')) done.add('prefisso');
+        continue;
+      }
+      if (!done.has('cognome') && (hint.includes('cognome') || hint.includes('surname')) && setVal(el, data.cognome)) done.add('cognome');
+      else if (!done.has('nome') && (hint.includes('nome') || hint.includes('first name')) && !hint.includes('cognome') && setVal(el, data.nome)) done.add('nome');
+      else if (!done.has('cf') && (hint.includes('codice fiscale') || hint.includes('taxcode') || hint === 'cf') && !hint.includes('senza') && setVal(el, data.cf)) done.add('cf');
+      else if (!done.has('email') && (hint.includes('email') || hint.includes('e mail') || hint.includes('mail')) && setVal(el, data.email)) done.add('email');
+      else if (!done.has('telefono') && (hint.includes('cellulare') || hint.includes('telefono') || hint.includes('mobile') || hint.includes('phone'))) {
+        const box = findFieldContainer(el);
+        const hasPrefixSibling = box ? [...box.querySelectorAll('select, [role="combobox"], button')].some((s) => s !== el && (/\\+39|italy|prefiss/i.test(s.textContent || ''))) : false;
+        if (setVal(el, hasPrefixSibling ? phoneParts.local : data.telefono)) done.add('telefono');
+      }
+      else if (!done.has('dataNascita') && (hint.includes('data di nascita') || hint.includes('data nascita')) && setVal(el, data.dataNascita)) done.add('dataNascita');
+      else if (!done.has('dataCertificatoMedico') && (hint.includes('certificato medico') || hint.includes('emissione certificato')) && setVal(el, data.dataCertificatoMedico)) done.add('dataCertificatoMedico');
+      else if (!done.has('qualificaAcsi') && hint.includes('qualifica') && setSelectVal(el, data.qualificaAcsi)) done.add('qualificaAcsi');
+      else if (!done.has('disciplineAcsi') && (hint.includes('discipline acsi') || hint.includes('disciplina acsi')) && data.disciplineAcsi?.length && setSelectVal(el, data.disciplineAcsi)) done.add('disciplineAcsi');
+      else if (!done.has('disciplineConi') && (hint.includes('discipline coni') || hint.includes('disciplina coni')) && data.disciplineConi?.length && setSelectVal(el, data.disciplineConi)) done.add('disciplineConi');
+      else if (!done.has('assicurazioneAcsi') && (hint.includes('assicurazione') || hint.includes('polizza')) && setSelectVal(el, data.assicurazioneAcsi)) done.add('assicurazioneAcsi');
+      else if (!done.has('tipoTesseraAcsi') && el.tagName === 'SELECT' && /\\btessera\\b/.test(hint) && !hint.includes('numero') && !hint.includes('altra') && setSelectVal(el, data.tipoTesseraAcsi)) done.add('tipoTesseraAcsi');
+    }
+    const desiredRadios = {
+      senzaCfItaliano: typeof data.senzaCfItaliano === 'boolean' ? toBoolChoice(data.senzaCfItaliano) : null,
+      personaConDisabilita: typeof data.personaConDisabilita === 'boolean' ? toBoolChoice(data.personaConDisabilita) : null,
+      consenso24: toBoolChoice(data.consenso24),
+      consenso25: toBoolChoice(data.consenso25),
+      autorizzazioneImmagine: toBoolChoice(data.autorizzazioneImmagine),
+    };
+    for (const r of document.querySelectorAll('input[type="radio"]')) {
+      const topic = radioTopic(r);
+      const choice = radioChoice(r);
+      if (!topic || !choice) continue;
+      if (desiredRadios[topic] && desiredRadios[topic] === choice && selectRadio(r)) {
+        done.add(topic);
+      }
+    }
+    if (!done.has('prefisso') && await fillCustomDropdown((t) => t.includes('cellulare') || t.includes('prefiss'), phoneParts.prefix || '+39', false)) done.add('prefisso');
+    if (!done.has('tipoTesseraAcsi') && data.tipoTesseraAcsi && await fillCustomDropdown((t) => /\\btessera\\b/.test(t), data.tipoTesseraAcsi, false, ['numero', 'altra', 'tesserato', 'inserimento'])) done.add('tipoTesseraAcsi');
+    if (!done.has('qualificaAcsi') && data.qualificaAcsi && await fillCustomDropdown((t) => t.includes('qualifica'), data.qualificaAcsi, false)) done.add('qualificaAcsi');
+    if (!done.has('disciplineAcsi') && data.disciplineAcsi?.length && await fillCustomDropdown((t) => t.includes('discipline acsi') || t.includes('disciplina acsi'), data.disciplineAcsi, true)) done.add('disciplineAcsi');
+    if (!done.has('disciplineConi') && data.disciplineConi?.length && await fillCustomDropdown((t) => t.includes('discipline coni') || t.includes('disciplina coni'), data.disciplineConi, true)) done.add('disciplineConi');
+    if (!done.has('assicurazioneAcsi') && data.assicurazioneAcsi && await fillCustomDropdown((t) => t.includes('assicurazione') || t.includes('polizza'), data.assicurazioneAcsi, false)) done.add('assicurazioneAcsi');
   };
-  for (const el of inputs) {
-    const hint = labelFor(el);
-    if (!hint && !isPhonePrefixSelect(el, '')) continue;
-    if (isPhonePrefixSelect(el, hint)) {
-      if (setSelectVal(el, phoneParts.prefix || '+39')) { filled++; matched.push('prefisso'); }
-      continue;
-    }
-    if ((hint.includes('cognome') || hint.includes('surname')) && setVal(el, data.cognome)) { filled++; matched.push('cognome'); }
-    else if ((hint.includes('nome') || hint.includes('first name')) && !hint.includes('cognome') && setVal(el, data.nome)) { filled++; matched.push('nome'); }
-    else if ((hint.includes('codice fiscale') || hint.includes('taxcode') || hint === 'cf') && !hint.includes('senza') && setVal(el, data.cf)) { filled++; matched.push('cf'); }
-    else if ((hint.includes('email') || hint.includes('mail')) && setVal(el, data.email)) { filled++; matched.push('email'); }
-    else if (hint.includes('cellulare') || hint.includes('telefono') || hint.includes('mobile') || hint.includes('phone')) {
-      const hasPrefixSelect = Boolean(el.closest('.form-group, .row, .input-group, div')?.querySelector('select'));
-      if (setVal(el, hasPrefixSelect ? phoneParts.local : data.telefono)) { filled++; matched.push('telefono'); }
-    }
-    else if ((hint.includes('data di nascita') || hint.includes('data nascita')) && setVal(el, data.dataNascita)) { filled++; matched.push('dataNascita'); }
-    else if ((hint.includes('certificato medico') || hint.includes('emissione certificato')) && setVal(el, data.dataCertificatoMedico)) { filled++; matched.push('dataCertificatoMedico'); }
-    else if (hint.includes('qualifica') && setSelectVal(el, data.qualificaAcsi)) { filled++; matched.push('qualificaAcsi'); }
-    else if ((hint.includes('discipline acsi') || hint.includes('disciplina acsi')) && data.disciplineAcsi?.length && setSelectVal(el, data.disciplineAcsi)) { filled++; matched.push('disciplineAcsi'); }
-    else if ((hint.includes('discipline coni') || hint.includes('disciplina coni')) && data.disciplineConi?.length && setSelectVal(el, data.disciplineConi)) { filled++; matched.push('disciplineConi'); }
-    else if ((hint.includes('assicurazione') || hint.includes('polizza')) && setSelectVal(el, data.assicurazioneAcsi)) { filled++; matched.push('assicurazioneAcsi'); }
-    else if (el.tagName === 'SELECT' && hint.includes('tessera') && !hint.includes('numero') && !hint.includes('altra') && setSelectVal(el, data.tipoTesseraAcsi)) { filled++; matched.push('tipoTesseraAcsi'); }
-  }
-  const desiredRadios = {
-    senzaCfItaliano: typeof data.senzaCfItaliano === 'boolean' ? toBoolChoice(data.senzaCfItaliano) : null,
-    personaConDisabilita: typeof data.personaConDisabilita === 'boolean' ? toBoolChoice(data.personaConDisabilita) : null,
-    consenso24: toBoolChoice(data.consenso24),
-    consenso25: toBoolChoice(data.consenso25),
-    autorizzazioneImmagine: toBoolChoice(data.autorizzazioneImmagine),
-  };
-  for (const r of document.querySelectorAll('input[type="radio"]')) {
-    const topic = radioTopic(r);
-    const choice = radioChoice(r);
-    if (!topic || !choice) continue;
-    if (desiredRadios[topic] && desiredRadios[topic] === choice) {
-      if (selectRadio(r)) { filled++; matched.push(topic + ':' + choice); }
-    }
-  }
-  console.log('[DIS_ASTER] Campi compilati su ACSI:', filled, matched);
-  if (filled === 0) {
-    console.warn('[DIS_ASTER] Nessun campo riconosciuto in questa pagina. Assicurati di essere nella schermata di inserimento/modifica tesserato.');
-  }
-  return { filled, matched };
+  await runPass();
+  await sleep(350);
+  await runPass();
+  const matched = [...done];
+  const expected = ['cognome', 'nome', 'cf', 'email', 'telefono', 'senzaCfItaliano', 'personaConDisabilita', 'qualificaAcsi', 'disciplineAcsi', 'assicurazioneAcsi', 'consenso24', 'consenso25', 'autorizzazioneImmagine'].filter((k) => {
+    if (k === 'senzaCfItaliano' || k === 'personaConDisabilita') return true;
+    const v = data[k];
+    return Array.isArray(v) ? v.length > 0 : Boolean(v);
+  });
+  const missing = expected.filter((k) => !done.has(k));
+  console.log('[DIS_ASTER] Compilati:', matched.length, matched, 'Mancanti:', missing);
+  return { filled: matched.length, matched, missing };
 })();`;
 }
 
@@ -1478,7 +1614,7 @@ export async function generateAcsiChromeExtensionZip(): Promise<Blob> {
   const manifest = {
     manifest_version: 3,
     name: 'APS DIS_ASTER ↔ ACSI Online Sync',
-    version: '1.3.0',
+    version: '1.4.0',
     description:
       'Sincronizza in tempo reale anagrafica, campi ACSI con valori fissi preimpostati (No senza CF, No disabilità, +39, Socio Ordinario, Culturale Ricreativa, 101 - Culturale Ricreativa) e consensi (2.4, 2.5, immagine) tra acsionline.org e APS DIS_ASTER.',
     permissions: ['storage', 'tabs'],
@@ -1649,15 +1785,52 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return isPlaceholder(txt) ? '' : txt;
   };
 
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  const isVisible = (el) => {
+    if (!el || !el.getBoundingClientRect) return false;
+    const st = window.getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+
+  const fireClick = (el) => {
+    el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+    el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    el.click();
+  };
+
+  const findFieldContainer = (el) => {
+    let cur = el.parentElement;
+    let best = el.parentElement;
+    for (let i = 0; i < 4 && cur && cur !== document.body; i++) {
+      const inputsCount = cur.querySelectorAll('input:not([type=hidden]):not([type=radio]):not([type=checkbox]), select').length;
+      if (inputsCount > 2) break;
+      best = cur;
+      const lbl = cur.querySelector(':scope > label, :scope > div > label, :scope > span > label, .v-label, .control-label');
+      if (lbl && norm(lbl.textContent)) break;
+      cur = cur.parentElement;
+    }
+    return best;
+  };
+
   const getHint = (el) => {
     const idLabel = el.id ? document.querySelector('label[for="' + esc(el.id) + '"]') : null;
     const parentLabel = el.closest('label');
-    const wrapper = el.closest('.form-group, .v-input, .v-text-field, .el-form-item, .row, .col, td, div');
+    const wrapper = findFieldContainer(el);
     const wrapperLabel = wrapper ? wrapper.querySelector('label, .v-label, .control-label') : null;
+    const prevLbl = wrapper && wrapper.previousElementSibling && /label|span|p|div/i.test(wrapper.previousElementSibling.tagName)
+      && (wrapper.previousElementSibling.textContent || '').trim().length <= 80
+      ? wrapper.previousElementSibling.textContent
+      : '';
     return norm([
       idLabel?.textContent,
       parentLabel?.textContent,
       wrapperLabel?.textContent,
+      !idLabel && !parentLabel && !wrapperLabel ? prevLbl : '',
       el.getAttribute('placeholder'),
       el.getAttribute('aria-label'),
       el.getAttribute('formcontrolname'),
@@ -1668,30 +1841,32 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   };
 
   const setNativeValue = (el, val) => {
-    if (!el || val === undefined || val === null) return;
-    if (el.tagName === 'SELECT') {
-      setNativeSelect(el, val);
-      return;
-    }
+    if (!el || val === undefined || val === null) return false;
+    if (el.tagName === 'SELECT') return setNativeSelect(el, val);
     const next = el.type === 'date' ? toIsoDate(val) : (el.type === 'text' && /data/i.test(getHint(el)) ? toItDate(val) : String(val));
-    if (!next || el.value === next) return;
+    if (!next) return false;
+    if (el.value === next) return true;
+    el.focus?.();
     const proto = HTMLInputElement.prototype;
     const desc = Object.getOwnPropertyDescriptor(proto, 'value');
     if (desc && desc.set) desc.set.call(el, next);
     else el.value = next;
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
+    el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
     el.dispatchEvent(new Event('blur', { bubbles: true }));
+    return true;
   };
 
   const setNativeSelect = (el, rawVal) => {
-    if (!el || rawVal === undefined || rawVal === null || rawVal === '') return;
+    if (!el || rawVal === undefined || rawVal === null || rawVal === '') return false;
     const opts = [...el.options];
     if (el.multiple && Array.isArray(rawVal)) {
       const wanted = rawVal.map((v) => norm(v)).filter(Boolean);
       let changed = false;
       for (const opt of opts) {
-        const match = opt.value !== '' && wanted.some((w) => norm(opt.value) === w || norm(opt.textContent) === w || norm(opt.textContent).includes(w));
+        const on = norm(opt.textContent || opt.value);
+        const match = opt.value !== '' && on.length > 0 && !isPlaceholder(opt.textContent || opt.value) && wanted.some((w) => norm(opt.value) === w || on === w || on.includes(w));
         if (opt.selected !== match) { opt.selected = match; changed = true; }
       }
       if (changed) {
@@ -1699,20 +1874,117 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         el.dispatchEvent(new Event('change', { bubbles: true }));
         el.dispatchEvent(new Event('blur', { bubbles: true }));
       }
-      return;
+      return changed || opts.some((o) => o.selected && !isPlaceholder(o.textContent || o.value));
     }
     const target = norm(Array.isArray(rawVal) ? rawVal[0] : rawVal);
-    if (!target) return;
+    if (!target) return false;
+    const validOpts = opts.filter((o) => {
+      const on = norm(o.textContent || o.value);
+      return on.length > 0 && !isPlaceholder(o.textContent || o.value);
+    });
     const found =
-      opts.find((o) => norm(o.value) === target || norm(o.textContent) === target) ||
-      opts.find((o) => o.value !== '' && (norm(o.textContent).includes(target) || target.includes(norm(o.textContent))));
-    if (!found || el.value === found.value) return;
+      validOpts.find((o) => norm(o.value) === target || norm(o.textContent) === target) ||
+      validOpts.find((o) => {
+        const on = norm(o.textContent);
+        return on.includes(target) || (on.length >= 3 && target.includes(on));
+      });
+    if (!found) return false;
+    if (el.value === found.value) return true;
     const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
     if (desc && desc.set) desc.set.call(el, found.value);
     else el.value = found.value;
     el.dispatchEvent(new Event('input', { bubbles: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
     el.dispatchEvent(new Event('blur', { bubbles: true }));
+    return true;
+  };
+
+  const findCustomTriggerForLabel = (labelMatcher, skipTexts = []) => {
+    const candidates = [...document.querySelectorAll('label, .v-label, .control-label, span, p, div')].filter((el) => {
+      if (!isVisible(el) || el.children.length > 3) return false;
+      const txt = norm(el.textContent);
+      if (!txt || txt.length > 70) return false;
+      if (skipTexts.some((s) => txt.includes(s))) return false;
+      return labelMatcher(txt);
+    });
+    candidates.sort((a, b) => (a.textContent || '').length - (b.textContent || '').length);
+    for (const lbl of candidates) {
+      let box = lbl.parentElement;
+      for (let d = 0; d < 4 && box && box !== document.body; d++) {
+        if (box.querySelectorAll('label').length > 2) break;
+        const trigger = [...box.querySelectorAll('[role="combobox"], [aria-haspopup="listbox"], .ng-select-container, .p-dropdown, .p-multiselect, .select2-selection, .v-select, mat-select, button, [tabindex="0"]')].find((t) => {
+          if (!isVisible(t) || t.tagName === 'SELECT') return false;
+          const tn = norm(t.textContent);
+          return !/seleziona tutti|deseleziona|calcola|salva|chiudi|annulla/.test(tn);
+        });
+        if (trigger) return trigger;
+        box = box.parentElement;
+      }
+    }
+    return null;
+  };
+
+  const pickOpenOverlayOption = (rawVal) => {
+    const target = norm(rawVal);
+    if (!target) return null;
+    const items = [...document.querySelectorAll('[role="option"], [role="listbox"] li, .ng-option, .p-dropdown-item, .p-multiselect-item, .select2-results__option, .v-list-item, mat-option, [class*="dropdown"] li, [class*="option"], [class*="listbox"] div')].filter((el) => {
+      if (!isVisible(el)) return false;
+      const txt = (el.textContent || '').trim();
+      return txt.length > 0 && txt.length <= 120 && !isPlaceholder(txt);
+    });
+    return (
+      items.find((el) => norm(el.textContent) === target) ||
+      items.find((el) => {
+        const on = norm(el.textContent);
+        return on.includes(target) || (on.length >= 3 && target.includes(on));
+      }) ||
+      null
+    );
+  };
+
+  const fillCustomDropdown = async (labelMatcher, wantedRaw, isMulti, skipTexts = []) => {
+    const wanted = (Array.isArray(wantedRaw) ? wantedRaw : [wantedRaw]).map((v) => String(v || '').trim()).filter(Boolean);
+    if (!wanted.length) return false;
+    const trigger = findCustomTriggerForLabel(labelMatcher, skipTexts);
+    if (!trigger) return false;
+    if (!isMulti && norm(trigger.textContent).includes(norm(wanted[0]))) return true;
+    fireClick(trigger);
+    await sleep(220);
+    let ok = false;
+    for (const val of wanted) {
+      const opt = pickOpenOverlayOption(val);
+      if (opt) {
+        const alreadySel = opt.getAttribute('aria-selected') === 'true' || opt.classList.contains('selected') || opt.classList.contains('p-highlight');
+        if (!alreadySel) fireClick(opt);
+        ok = true;
+        await sleep(120);
+      }
+    }
+    if (isMulti) {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      document.body.click();
+      await sleep(80);
+    }
+    return ok;
+  };
+
+  const showSyncToast = (filledCount, missingKeys) => {
+    const prev = document.getElementById('disaster-acsi-toast');
+    if (prev) prev.remove();
+    const el = document.createElement('div');
+    el.id = 'disaster-acsi-toast';
+    el.style.cssText = 'position:fixed;bottom:16px;right:16px;z-index:2147483647;max-width:340px;padding:10px 14px;border-radius:10px;background:#13161c;border:1px solid #f59e0b;color:#f4f4f5;font:12px/1.4 system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.45);';
+    const labelMap = {
+      cognome: 'Cognome', nome: 'Nome', cf: 'CF', email: 'Email', telefono: 'Cellulare',
+      prefisso: 'Prefisso', senzaCfItaliano: 'Senza CF', personaConDisabilita: 'Disabilità',
+      tipoTesseraAcsi: 'Tessera', dataCertificatoMedico: 'Cert. medico', qualificaAcsi: 'Qualifica',
+      disciplineAcsi: 'Disc. ACSI', disciplineConi: 'Disc. CONI', assicurazioneAcsi: 'Assicurazione',
+      consenso24: 'Cons. 2.4', consenso25: 'Cons. 2.5', autorizzazioneImmagine: 'Immagine',
+    };
+    const missText = missingKeys.length ? ' · Da verificare: ' + missingKeys.map((k) => labelMap[k] || k).join(', ') : '';
+    el.textContent = 'DIS_ASTER: compilati ' + filledCount + ' campi' + missText;
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), missingKeys.length ? 8000 : 4500);
   };
 
   const toBoolChoice = (val) => {
@@ -1895,50 +2167,76 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     });
   };
 
-  const fillAcsiFields = (rawData) => {
+  const fillAcsiFields = async (rawData) => {
     if (!rawData) return;
     const data = withFixedDefaults(rawData);
-    suppressUntil = Date.now() + 700;
+    suppressUntil = Date.now() + 1800;
     const phoneParts = splitPhone(data.telefono);
-    const fields = document.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select');
-    for (const el of fields) {
-      const hint = getHint(el);
-      if (!hint && !isPhonePrefixSelect(el, '')) continue;
-      if (isPhonePrefixSelect(el, hint)) {
-        setNativeSelect(el, phoneParts.prefix || '+39');
-        continue;
+    const done = new Set();
+
+    const runPass = async () => {
+      const fields = document.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select');
+      for (const el of fields) {
+        if (!isVisible(el)) continue;
+        const hint = getHint(el);
+        if (!hint && !isPhonePrefixSelect(el, '')) continue;
+        if (isPhonePrefixSelect(el, hint)) {
+          if (!done.has('prefisso') && setNativeSelect(el, phoneParts.prefix || '+39')) done.add('prefisso');
+          continue;
+        }
+        if (!done.has('cognome') && (hint.includes('cognome') || hint.includes('surname')) && data.cognome && setNativeValue(el, data.cognome)) done.add('cognome');
+        else if (!done.has('nome') && (hint.includes('nome') || hint.includes('first name')) && !hint.includes('cognome') && data.nome && setNativeValue(el, data.nome)) done.add('nome');
+        else if (!done.has('cf') && (hint.includes('codice fiscale') || hint.includes('taxcode') || hint === 'cf') && !hint.includes('senza') && data.cf && setNativeValue(el, data.cf)) done.add('cf');
+        else if (!done.has('email') && (hint.includes('email') || hint.includes('e mail') || hint.includes('mail')) && data.email && setNativeValue(el, data.email)) done.add('email');
+        else if (!done.has('telefono') && (hint.includes('cellulare') || hint.includes('telefono') || hint.includes('mobile') || hint.includes('phone')) && data.telefono) {
+          const box = findFieldContainer(el);
+          const hasPrefixSibling = box ? [...box.querySelectorAll('select, [role="combobox"], button')].some((s) => s !== el && /\\+39|italy|prefiss/i.test(s.textContent || '')) : false;
+          if (setNativeValue(el, hasPrefixSibling ? phoneParts.local : data.telefono)) done.add('telefono');
+        }
+        else if (!done.has('dataNascita') && (hint.includes('data di nascita') || hint.includes('data nascita')) && data.dataNascita && setNativeValue(el, data.dataNascita)) done.add('dataNascita');
+        else if (!done.has('dataCertificatoMedico') && (hint.includes('certificato medico') || hint.includes('emissione certificato')) && data.dataCertificatoMedico && setNativeValue(el, data.dataCertificatoMedico)) done.add('dataCertificatoMedico');
+        else if (!done.has('qualificaAcsi') && hint.includes('qualifica') && data.qualificaAcsi && setNativeSelect(el, data.qualificaAcsi)) done.add('qualificaAcsi');
+        else if (!done.has('disciplineAcsi') && (hint.includes('discipline acsi') || hint.includes('disciplina acsi')) && Array.isArray(data.disciplineAcsi) && data.disciplineAcsi.length > 0 && setNativeSelect(el, data.disciplineAcsi)) done.add('disciplineAcsi');
+        else if (!done.has('disciplineConi') && (hint.includes('discipline coni') || hint.includes('disciplina coni')) && Array.isArray(data.disciplineConi) && data.disciplineConi.length > 0 && setNativeSelect(el, data.disciplineConi)) done.add('disciplineConi');
+        else if (!done.has('assicurazioneAcsi') && (hint.includes('assicurazione') || hint.includes('polizza')) && data.assicurazioneAcsi && setNativeSelect(el, data.assicurazioneAcsi)) done.add('assicurazioneAcsi');
+        else if (!done.has('tipoTesseraAcsi') && el.tagName === 'SELECT' && /\\btessera\\b/.test(hint) && !hint.includes('numero') && !hint.includes('altra') && data.tipoTesseraAcsi && setNativeSelect(el, data.tipoTesseraAcsi)) done.add('tipoTesseraAcsi');
       }
-      if ((hint.includes('cognome') || hint.includes('surname')) && data.cognome) setNativeValue(el, data.cognome);
-      else if ((hint.includes('nome') || hint.includes('first name')) && !hint.includes('cognome') && data.nome) setNativeValue(el, data.nome);
-      else if ((hint.includes('codice fiscale') || hint.includes('taxcode') || hint === 'cf') && !hint.includes('senza') && data.cf) setNativeValue(el, data.cf);
-      else if ((hint.includes('email') || hint.includes('mail')) && data.email) setNativeValue(el, data.email);
-      else if ((hint.includes('cellulare') || hint.includes('telefono') || hint.includes('mobile') || hint.includes('phone')) && data.telefono) {
-        const hasPrefixSelect = Boolean(el.closest('.form-group, .row, .input-group, div')?.querySelector('select'));
-        setNativeValue(el, hasPrefixSelect ? phoneParts.local : data.telefono);
+      const desiredRadios = {
+        senzaCfItaliano: toBoolChoice(data.senzaCfItaliano),
+        personaConDisabilita: toBoolChoice(data.personaConDisabilita),
+        consenso24: toBoolChoice(data.consenso24),
+        consenso25: toBoolChoice(data.consenso25),
+        autorizzazioneImmagine: toBoolChoice(data.autorizzazioneImmagine),
+      };
+      for (const r of document.querySelectorAll('input[type="radio"]')) {
+        const topic = radioTopic(r);
+        const choice = radioChoice(r);
+        if (!topic || !choice) continue;
+        if (desiredRadios[topic] && desiredRadios[topic] === choice) {
+          selectRadio(r);
+          done.add(topic);
+        }
       }
-      else if ((hint.includes('data di nascita') || hint.includes('data nascita')) && data.dataNascita) setNativeValue(el, data.dataNascita);
-      else if ((hint.includes('certificato medico') || hint.includes('emissione certificato')) && data.dataCertificatoMedico) setNativeValue(el, data.dataCertificatoMedico);
-      else if (hint.includes('qualifica') && data.qualificaAcsi) setNativeSelect(el, data.qualificaAcsi);
-      else if ((hint.includes('discipline acsi') || hint.includes('disciplina acsi')) && Array.isArray(data.disciplineAcsi) && data.disciplineAcsi.length > 0) setNativeSelect(el, data.disciplineAcsi);
-      else if ((hint.includes('discipline coni') || hint.includes('disciplina coni')) && Array.isArray(data.disciplineConi) && data.disciplineConi.length > 0) setNativeSelect(el, data.disciplineConi);
-      else if ((hint.includes('assicurazione') || hint.includes('polizza')) && data.assicurazioneAcsi) setNativeSelect(el, data.assicurazioneAcsi);
-      else if (el.tagName === 'SELECT' && hint.includes('tessera') && !hint.includes('numero') && !hint.includes('altra') && data.tipoTesseraAcsi) setNativeSelect(el, data.tipoTesseraAcsi);
-    }
-    const desiredRadios = {
-      senzaCfItaliano: toBoolChoice(data.senzaCfItaliano),
-      personaConDisabilita: toBoolChoice(data.personaConDisabilita),
-      consenso24: toBoolChoice(data.consenso24),
-      consenso25: toBoolChoice(data.consenso25),
-      autorizzazioneImmagine: toBoolChoice(data.autorizzazioneImmagine),
+      if (!done.has('prefisso') && await fillCustomDropdown((t) => t.includes('cellulare') || t.includes('prefiss'), phoneParts.prefix || '+39', false)) done.add('prefisso');
+      if (!done.has('tipoTesseraAcsi') && data.tipoTesseraAcsi && await fillCustomDropdown((t) => /\\btessera\\b/.test(t), data.tipoTesseraAcsi, false, ['numero', 'altra', 'tesserato', 'inserimento'])) done.add('tipoTesseraAcsi');
+      if (!done.has('qualificaAcsi') && data.qualificaAcsi && await fillCustomDropdown((t) => t.includes('qualifica'), data.qualificaAcsi, false)) done.add('qualificaAcsi');
+      if (!done.has('disciplineAcsi') && Array.isArray(data.disciplineAcsi) && data.disciplineAcsi.length > 0 && await fillCustomDropdown((t) => t.includes('discipline acsi') || t.includes('disciplina acsi'), data.disciplineAcsi, true)) done.add('disciplineAcsi');
+      if (!done.has('disciplineConi') && Array.isArray(data.disciplineConi) && data.disciplineConi.length > 0 && await fillCustomDropdown((t) => t.includes('discipline coni') || t.includes('disciplina coni'), data.disciplineConi, true)) done.add('disciplineConi');
+      if (!done.has('assicurazioneAcsi') && data.assicurazioneAcsi && await fillCustomDropdown((t) => t.includes('assicurazione') || t.includes('polizza'), data.assicurazioneAcsi, false)) done.add('assicurazioneAcsi');
     };
-    for (const r of document.querySelectorAll('input[type="radio"]')) {
-      const topic = radioTopic(r);
-      const choice = radioChoice(r);
-      if (!topic || !choice) continue;
-      if (desiredRadios[topic] && desiredRadios[topic] === choice) {
-        selectRadio(r);
-      }
-    }
+
+    await runPass();
+    await sleep(350);
+    await runPass();
+    suppressUntil = Date.now() + 700;
+
+    const expected = ['cognome', 'nome', 'cf', 'email', 'telefono', 'senzaCfItaliano', 'personaConDisabilita', 'qualificaAcsi', 'disciplineAcsi', 'assicurazioneAcsi', 'consenso24', 'consenso25', 'autorizzazioneImmagine'].filter((k) => {
+      if (k === 'senzaCfItaliano' || k === 'personaConDisabilita') return true;
+      const v = data[k];
+      return Array.isArray(v) ? v.length > 0 : Boolean(v);
+    });
+    const missing = expected.filter((k) => !done.has(k));
+    showSyncToast(done.size, missing);
   };
 
   if (isAcsiSite) {
@@ -1994,7 +2292,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === 'APPLY_SYNC_DATA' && msg.data) {
       if (isAcsiSite && (msg.direction === 'APP_TO_ACSI' || msg.force)) {
         lastFingerprint = fingerprint(msg.data);
-        fillAcsiFields(msg.data);
+        void fillAcsiFields(msg.data);
         sendResponse({ ok: true });
       } else if (!isAcsiSite && (msg.direction === 'ACSI_TO_APP' || msg.force)) {
         suppressUntil = Date.now() + 700;
@@ -2033,7 +2331,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   </style>
 </head>
 <body>
-  <h1>APS DIS_ASTER ↔ ACSI <span style="font-size:11px;color:#a1a1aa;font-weight:500;">v1.3.0</span></h1>
+  <h1>APS DIS_ASTER ↔ ACSI <span style="font-size:11px;color:#a1a1aa;font-weight:500;">v1.4.0</span></h1>
   <p>Sincronizza automaticamente i campi tra ACSI Online e il modulo tesseramento (con valori fissi preimpostati).</p>
   <div class="card">
     <div class="row">

@@ -1613,6 +1613,37 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     }
     return tags;
   };
+  const closeVueMs = async (ms, input) => {
+    if (!ms) return;
+    const escOpts = { key: 'Escape', keyCode: 27, which: 27, bubbles: true };
+    if (input) {
+      input.dispatchEvent(new KeyboardEvent('keydown', escOpts));
+      input.dispatchEvent(new KeyboardEvent('keyup', escOpts));
+      try { input.blur(); } catch {}
+    }
+    ms.dispatchEvent(new KeyboardEvent('keydown', escOpts));
+    ms.dispatchEvent(new KeyboardEvent('keyup', escOpts));
+    try { ms.blur(); } catch {}
+    await sleep(90);
+    if (ms.classList.contains('multiselect--active')) {
+      const arrow = ms.querySelector('.multiselect__select');
+      if (arrow) {
+        arrow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        await sleep(90);
+      }
+    }
+    if (ms.classList.contains('multiselect--active')) {
+      document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      document.body.click();
+      await sleep(90);
+    }
+  };
+  const closeAllVueMs = async (exceptMs = null) => {
+    for (const openMs of document.querySelectorAll('.multiselect--active')) {
+      if (openMs === exceptMs) continue;
+      await closeVueMs(openMs, openMs.querySelector('input.multiselect__input'));
+    }
+  };
   const setVueMultiselect = async (inputId, wantedRaw, isMulti, debugLog = null, debugKey = '', optsCfg = null) => {
     const pickFirstMatch = Boolean(optsCfg && optsCfg.pickFirstMatch);
     const input = document.getElementById(inputId);
@@ -1638,6 +1669,7 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     const isAlready = (w) => matchesCur(w, readMsSelected(ms));
     const alreadyDone = pickFirstMatch ? wanted.some(isAlready) : wanted.every(isAlready);
     if (alreadyDone) {
+      if (ms.classList.contains('multiselect--active')) await closeVueMs(ms, input);
       if (debugLog) debugLog.push({ field: debugKey, mode: 'vue-ms', found: true, already: true, cur: readMsSelected(ms) });
       return true;
     }
@@ -1645,17 +1677,23 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
       const owns = ms.getAttribute('aria-owns');
       return (owns && document.getElementById(owns)) || ms.querySelector('.multiselect__content');
     };
+    await closeAllVueMs(ms);
     try { ms.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch {}
     await sleep(60);
     if (!ms.classList.contains('multiselect--active')) {
       const arrow = ms.querySelector('.multiselect__select');
       if (arrow) {
         arrow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-        arrow.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
-        arrow.click();
+        await sleep(160);
       }
-      input.focus();
-      await sleep(200);
+      if (!ms.classList.contains('multiselect--active')) {
+        input.focus();
+        await sleep(160);
+      }
+      if (!ms.classList.contains('multiselect--active') && arrow) {
+        arrow.click();
+        await sleep(160);
+      }
     }
     let okCount = 0;
     let sampleOpts = [];
@@ -1688,6 +1726,8 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
         sampleOpts = [...list.querySelectorAll('.multiselect__option')].slice(0, 8).map((o) => String(o.textContent || '').trim().slice(0, 45));
       }
       if (opt) {
+        try { opt.scrollIntoView({ block: 'nearest', behavior: 'instant' }); } catch {}
+        await sleep(50);
         if (!opt.classList.contains('multiselect__option--selected')) {
           opt.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
           await sleep(120);
@@ -1703,11 +1743,7 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
         }
       }
     }
-    if (isMulti || okCount === 0 || ms.classList.contains('multiselect--active')) {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      input.blur();
-      await sleep(100);
-    }
+    await closeVueMs(ms, input);
     const ok = okCount > 0;
     if (debugLog) debugLog.push({ field: debugKey, mode: 'vue-ms', found: true, ok, okCount, cur: readMsSelected(ms), sampleOpts });
     return ok;
@@ -1802,6 +1838,7 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
   await runPass();
   await sleep(450);
   const lastDebug = await runPass();
+  await closeAllVueMs();
   const matched = [...done];
   const expected = ['cognome', 'nome', 'cf', 'email', 'telefono', 'senzaCfItaliano', 'tipoTesseraAcsi', 'personaConDisabilita', 'qualificaAcsi', 'disciplineAcsi', 'assicurazioneAcsi', 'consenso24', 'consenso25', 'autorizzazioneImmagine'].filter((k) => {
     if (k === 'senzaCfItaliano' || k === 'personaConDisabilita' || k === 'tipoTesseraAcsi') return true;
@@ -1809,7 +1846,7 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     return Array.isArray(v) ? v.length > 0 : Boolean(v);
   });
   const missing = expected.filter((k) => !done.has(k));
-  console.log('[DIS_ASTER v1.7.2] Compilati:', matched.length, matched, 'Mancanti:', missing, 'Dropdown:', lastDebug);
+  console.log('[DIS_ASTER v1.7.3] Compilati:', matched.length, matched, 'Mancanti:', missing, 'Dropdown:', lastDebug);
   return { filled: matched.length, matched, missing, dropdownDebug: lastDebug };
 })();`;
 }
@@ -1985,7 +2022,7 @@ export async function generateAcsiChromeExtensionZip(): Promise<Blob> {
   const manifest = {
     manifest_version: 3,
     name: 'APS DIS_ASTER ↔ ACSI Online Sync',
-    version: '1.7.2',
+    version: '1.7.3',
     description:
       'Sincronizza in tempo reale anagrafica, campi ACSI con valori fissi preimpostati (No senza CF, No disabilità, +39, Socio Ordinario, CIRCOLO CULTURALE, 101 - Culturale Ricreativa) e consensi (2.4, 2.5, immagine) tra acsionline.org e APS DIS_ASTER.',
     permissions: ['storage', 'tabs'],
@@ -2831,6 +2868,39 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return tags;
   };
 
+  const closeVueMs = async (ms, input) => {
+    if (!ms) return;
+    const escOpts = { key: 'Escape', keyCode: 27, which: 27, bubbles: true };
+    if (input) {
+      input.dispatchEvent(new KeyboardEvent('keydown', escOpts));
+      input.dispatchEvent(new KeyboardEvent('keyup', escOpts));
+      try { input.blur(); } catch {}
+    }
+    ms.dispatchEvent(new KeyboardEvent('keydown', escOpts));
+    ms.dispatchEvent(new KeyboardEvent('keyup', escOpts));
+    try { ms.blur(); } catch {}
+    await sleep(90);
+    if (ms.classList.contains('multiselect--active')) {
+      const arrow = ms.querySelector('.multiselect__select');
+      if (arrow) {
+        arrow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        await sleep(90);
+      }
+    }
+    if (ms.classList.contains('multiselect--active')) {
+      document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      document.body.click();
+      await sleep(90);
+    }
+  };
+
+  const closeAllVueMs = async (exceptMs = null) => {
+    for (const openMs of document.querySelectorAll('.multiselect--active')) {
+      if (openMs === exceptMs) continue;
+      await closeVueMs(openMs, openMs.querySelector('input.multiselect__input'));
+    }
+  };
+
   const setVueMultiselect = async (inputId, wantedRaw, isMulti, debugLog = null, debugKey = '', optsCfg = null) => {
     const pickFirstMatch = Boolean(optsCfg && optsCfg.pickFirstMatch);
     const input = document.getElementById(inputId);
@@ -2856,6 +2926,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const isAlready = (w) => matchesCur(w, readMsSelected(ms));
     const alreadyDone = pickFirstMatch ? wanted.some(isAlready) : wanted.every(isAlready);
     if (alreadyDone) {
+      if (ms.classList.contains('multiselect--active')) await closeVueMs(ms, input);
       if (debugLog) debugLog.push({ field: debugKey, mode: 'vue-ms', found: true, already: true, cur: readMsSelected(ms) });
       return true;
     }
@@ -2863,17 +2934,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const owns = ms.getAttribute('aria-owns');
       return (owns && document.getElementById(owns)) || ms.querySelector('.multiselect__content');
     };
+    await closeAllVueMs(ms);
     try { ms.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch {}
     await sleep(60);
     if (!ms.classList.contains('multiselect--active')) {
       const arrow = ms.querySelector('.multiselect__select');
       if (arrow) {
         arrow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-        arrow.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
-        arrow.click();
+        await sleep(160);
       }
-      input.focus();
-      await sleep(200);
+      if (!ms.classList.contains('multiselect--active')) {
+        input.focus();
+        await sleep(160);
+      }
+      if (!ms.classList.contains('multiselect--active') && arrow) {
+        arrow.click();
+        await sleep(160);
+      }
     }
     let okCount = 0;
     let sampleOpts = [];
@@ -2906,6 +2983,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sampleOpts = [...list.querySelectorAll('.multiselect__option')].slice(0, 8).map((o) => String(o.textContent || '').trim().slice(0, 45));
       }
       if (opt) {
+        try { opt.scrollIntoView({ block: 'nearest', behavior: 'instant' }); } catch {}
+        await sleep(50);
         if (!opt.classList.contains('multiselect__option--selected')) {
           opt.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
           await sleep(120);
@@ -2921,11 +3000,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
       }
     }
-    if (isMulti || okCount === 0 || ms.classList.contains('multiselect--active')) {
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      input.blur();
-      await sleep(100);
-    }
+    await closeVueMs(ms, input);
     const ok = okCount > 0;
     if (debugLog) debugLog.push({ field: debugKey, mode: 'vue-ms', found: true, ok, okCount, cur: readMsSelected(ms), sampleOpts });
     return ok;
@@ -3031,6 +3106,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     await runPass();
     await sleep(450);
     lastDebug = await runPass();
+    await closeAllVueMs();
     } finally {
       isFilling = false;
       suppressUntil = Date.now() + 1500;
@@ -3042,7 +3118,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return Array.isArray(v) ? v.length > 0 : Boolean(v);
     });
     const missing = expected.filter((k) => !done.has(k));
-    console.log('[DIS_ASTER v1.7.2] Compilati:', done.size, [...done], 'Mancanti:', missing, 'Dropdown:', lastDebug);
+    console.log('[DIS_ASTER v1.7.3] Compilati:', done.size, [...done], 'Mancanti:', missing, 'Dropdown:', lastDebug);
     showSyncToast(done.size, missing);
   };
 
@@ -3168,7 +3244,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             options: list ? [...list.querySelectorAll('.multiselect__option')].slice(0, 15).map((o) => String(o.textContent || '').trim().slice(0, 50)) : [],
           };
         }
-        const report = JSON.stringify({ url: location.href, version: '1.7.2', specialInputs, listboxes, selects, fields }, null, 2);
+        const report = JSON.stringify({ url: location.href, version: '1.7.3', specialInputs, listboxes, selects, fields }, null, 2);
         sendResponse({ ok: true, report });
       })();
       return true;
@@ -3195,7 +3271,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   </style>
 </head>
 <body>
-  <h1>APS DIS_ASTER ↔ ACSI <span style="font-size:11px;color:#a1a1aa;font-weight:500;">v1.7.2</span></h1>
+  <h1>APS DIS_ASTER ↔ ACSI <span style="font-size:11px;color:#a1a1aa;font-weight:500;">v1.7.3</span></h1>
   <p>Sincronizza automaticamente i campi tra ACSI Online e il modulo tesseramento (con valori fissi preimpostati).</p>
   <div class="card">
     <div class="row">

@@ -1228,13 +1228,21 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
   };
   const TRIGGER_SEL = '[role="combobox"], [aria-haspopup="listbox"], [aria-haspopup="true"], .ng-select-container, .ng-select, .p-dropdown, .p-multiselect, .select2-selection, .v-select, .vs__dropdown-toggle, mat-select, .multiselect__tags, .multiselect, .choices__inner, .dropdown-toggle, .custom-select, .react-select__control, [class*="select__control"], [class*="dropdown-toggle"], [class*="select-trigger"], [class*="dropdown-trigger"], [class*="multiselect"], input[readonly], button, [tabindex="0"]';
   const isActionBtnText = (tn) => /seleziona tutti|deseleziona|calcola|salva|chiudi|annulla/.test(tn);
+  const isMainFormInput = (el) => {
+    const h = labelFor(el);
+    return /\\b(cognome|surname|nome|first name|codice fiscale|taxcode|email|e mail|telefono|cellulare|mobile|phone|certificato)\\b/.test(h);
+  };
   const findTriggerInside = (scope, lbl) => {
     if (!scope) return null;
     const known = [...scope.querySelectorAll(TRIGGER_SEL)].filter((t) => {
       if (!isVisible(t) || t.tagName === 'SELECT' || t === lbl || t.contains(lbl)) return false;
       const tn = norm(t.textContent);
       if (isActionBtnText(tn)) return false;
-      if (t.tagName === 'INPUT' && t.type !== 'text' && t.type !== 'search') return false;
+      if (t.tagName === 'INPUT') {
+        if (t.type !== 'text' && t.type !== 'search') return false;
+        if (!t.readOnly && t.getAttribute('role') !== 'combobox' && !t.closest('.ng-select, .v-select, .multiselect, .p-dropdown, .p-multiselect, .choices, .select2')) return false;
+        if (isMainFormInput(t)) return false;
+      }
       if (t.tagName === 'BUTTON' && !tn && !t.querySelector('svg')) return false;
       return true;
     });
@@ -1258,6 +1266,41 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     });
     return fallback[0];
   };
+  const findTriggerBelowLabel = (lbl) => {
+    const lr = lbl.getBoundingClientRect();
+    const candidates = [...document.querySelectorAll('button, input[readonly], [role="combobox"], [aria-haspopup], [tabindex="0"], .ng-select-container, .ng-select, .p-dropdown, .p-multiselect, .select2-selection, .v-select, .vs__dropdown-toggle, mat-select, .multiselect__tags, .multiselect, .choices__inner, .dropdown-toggle, .custom-select, div, span, a')].filter((el) => {
+      if (!isVisible(el) || el === lbl || el.contains(lbl) || lbl.contains(el)) return false;
+      if (el.tagName === 'SELECT' || el.tagName === 'LABEL') return false;
+      if (el.querySelector('input[type="radio"], input[type="checkbox"], select')) return false;
+      if (el.tagName === 'INPUT' && (!el.readOnly && el.getAttribute('role') !== 'combobox')) return false;
+      if (el.tagName === 'INPUT' && isMainFormInput(el)) return false;
+      const tn = norm(el.textContent);
+      if (isActionBtnText(tn) || tn.length > 80) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < 90 || r.height < 24 || r.height > 92) return false;
+      const dy = r.top - lr.bottom;
+      if (dy < -8 || dy > 85) return false;
+      const dx = Math.abs(r.left - lr.left);
+      return dx <= 160;
+    });
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => {
+      const score = (el) => {
+        const tn = norm(el.textContent);
+        let s = 0;
+        if (tn.startsWith('seleziona una opzione') || tn.startsWith('seleziona opzione') || tn.startsWith('seleziona un') || tn === 'seleziona') s -= 40;
+        if (tn.includes('39 italy') || /^\\+?39\\b/.test(String(el.textContent || '').trim())) s -= 35;
+        if (el.matches('[role="combobox"], [aria-haspopup], button, input[readonly], .ng-select-container, .p-dropdown, .p-multiselect, .select2-selection, .v-select, .multiselect__tags, .choices__inner')) s -= 25;
+        if (el.getAttribute('tabindex') === '0') s -= 10;
+        const r = el.getBoundingClientRect();
+        s += Math.abs(r.top - lr.bottom) * 0.2;
+        s += (r.width * r.height) / 5000;
+        return s;
+      };
+      return score(a) - score(b);
+    });
+    return candidates[0];
+  };
   const findCustomTriggerForLabel = (labelMatcher, skipTexts = []) => {
     const candidates = [...document.querySelectorAll('label, .v-label, .control-label, strong, b, span, p, div')].filter((el) => {
       if (!isVisible(el) || el.children.length > 3) return false;
@@ -1269,10 +1312,14 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     });
     candidates.sort((a, b) => (a.textContent || '').length - (b.textContent || '').length);
     for (const lbl of candidates) {
+      const geoTrig = findTriggerBelowLabel(lbl);
+      if (geoTrig) return { trigger: geoTrig, scope: lbl.parentElement || document.body };
       let box = lbl.parentElement;
-      for (let d = 0; d < 5 && box && box !== document.body; d++) {
+      for (let d = 0; d < 4 && box && box !== document.body; d++) {
+        const textInputs = [...box.querySelectorAll('input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]):not([readonly])')].filter((i) => isVisible(i) && isMainFormInput(i));
+        if (textInputs.length > 0 && !labelMatcher('cellulare prefisso')) break;
         const lblCount = [...box.querySelectorAll('label')].filter((l) => !l.closest('[role="listbox"], [class*="dropdown-menu"], [class*="options"]')).length;
-        if (lblCount > 3 && d > 1) break;
+        if (lblCount > 2 && d > 1) break;
         const trig = findTriggerInside(box, lbl) || findTriggerInside(box.nextElementSibling, lbl);
         if (trig) return { trigger: trig, scope: box };
         box = box.parentElement;
@@ -1321,11 +1368,13 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     }
     return { el: null, count: merged.length };
   };
-  const findOverlaySearchInput = (beforeSet, scope) => {
-    const inputs = [...document.querySelectorAll('input[type="text"], input[type="search"], input:not([type])')].filter((i) => isVisible(i) && !i.readOnly);
-    const fresh = inputs.find((i) => !beforeSet.has(i));
+  const findOverlaySearchInput = (beforeSet, trigger) => {
+    const inputs = [...document.querySelectorAll('input[type="text"], input[type="search"], input:not([type])')].filter((i) => isVisible(i) && !i.readOnly && !isMainFormInput(i));
+    const isInOverlay = (i) => Boolean(i.closest('[role="listbox"], [role="dialog"], .dropdown-menu, .ng-dropdown-panel, .p-dropdown-panel, .p-multiselect-panel, .select2-dropdown, .vs__dropdown-menu, .multiselect__content-wrapper'));
+    const hasSearchHint = (i) => /cerca|search|filtr|filter/i.test([i.getAttribute('placeholder'), i.getAttribute('aria-label'), i.getAttribute('name'), i.className].filter(Boolean).join(' '));
+    const fresh = inputs.find((i) => !beforeSet.has(i) && (isInOverlay(i) || hasSearchHint(i) || (trigger && trigger.contains(i))));
     if (fresh) return fresh;
-    return scope ? inputs.find((i) => scope.contains(i)) || null : null;
+    return (trigger ? inputs.find((i) => trigger.contains(i)) : null) || null;
   };
   const isAlreadySelected = (trigger, scope, val, isMulti) => {
     const tNorm = norm(trigger.textContent);
@@ -1343,6 +1392,20 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     document.body.click();
     await sleep(100);
   };
+  const hasNewVisibleNodes = (beforeSet) => [...document.querySelectorAll('li, label, button, div, span, a, [role="option"]')].some((el) => !beforeSet.has(el) && isVisible(el));
+  const openDropdownSmart = async (trigger, beforeSet) => {
+    try { trigger.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch {}
+    await sleep(60);
+    trigger.click();
+    await sleep(220);
+    if (trigger.getAttribute('aria-expanded') === 'true' || hasNewVisibleNodes(beforeSet)) return;
+    const r = trigger.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.right - Math.min(20, r.width / 4), r.top + r.height / 2) || trigger;
+    hit.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    hit.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+    hit.click();
+    await sleep(220);
+  };
   const fillCustomDropdown = async (labelMatcher, wantedRaw, isMulti, skipTexts = [], debugLog = null, debugKey = '') => {
     const wanted = (Array.isArray(wantedRaw) ? wantedRaw : [wantedRaw]).map((v) => String(v || '').trim()).filter(Boolean);
     if (!wanted.length) return false;
@@ -1354,8 +1417,7 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     const { trigger, scope } = found;
     if (wanted.every((w) => isAlreadySelected(trigger, scope, w, isMulti))) return true;
     const beforeSet = snapshotVisible();
-    fireClick(trigger);
-    await sleep(180);
+    await openDropdownSmart(trigger, beforeSet);
     let ok = false;
     let lastCount = 0;
     for (const val of wanted) {
@@ -1367,7 +1429,7 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
         await sleep(110);
       }
       if (!hit) {
-        const searchEl = findOverlaySearchInput(beforeSet, scope);
+        const searchEl = findOverlaySearchInput(beforeSet, trigger);
         if (searchEl) {
           setVal(searchEl, val);
           await sleep(280);
@@ -1541,7 +1603,7 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     return Array.isArray(v) ? v.length > 0 : Boolean(v);
   });
   const missing = expected.filter((k) => !done.has(k));
-  console.log('[DIS_ASTER v1.5.0] Compilati:', matched.length, matched, 'Mancanti:', missing, 'Dropdown:', lastDebug);
+  console.log('[DIS_ASTER v1.6.0] Compilati:', matched.length, matched, 'Mancanti:', missing, 'Dropdown:', lastDebug);
   return { filled: matched.length, matched, missing, dropdownDebug: lastDebug };
 })();`;
 }
@@ -1717,7 +1779,7 @@ export async function generateAcsiChromeExtensionZip(): Promise<Blob> {
   const manifest = {
     manifest_version: 3,
     name: 'APS DIS_ASTER ↔ ACSI Online Sync',
-    version: '1.5.0',
+    version: '1.6.0',
     description:
       'Sincronizza in tempo reale anagrafica, campi ACSI con valori fissi preimpostati (No senza CF, No disabilità, +39, Socio Ordinario, Culturale Ricreativa, 101 - Culturale Ricreativa) e consensi (2.4, 2.5, immagine) tra acsionline.org e APS DIS_ASTER.',
     permissions: ['storage', 'tabs'],
@@ -1824,6 +1886,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const contentJs = `(() => {
   const isAcsiSite = /(^|\\.)acsionline\\.org$/i.test(window.location.hostname);
   let suppressUntil = 0;
+  let isFilling = false;
   let lastFingerprint = '';
   let debounceTimer = null;
 
@@ -2012,13 +2075,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const TRIGGER_SEL = '[role="combobox"], [aria-haspopup="listbox"], [aria-haspopup="true"], .ng-select-container, .ng-select, .p-dropdown, .p-multiselect, .select2-selection, .v-select, .vs__dropdown-toggle, mat-select, .multiselect__tags, .multiselect, .choices__inner, .dropdown-toggle, .custom-select, .react-select__control, [class*="select__control"], [class*="dropdown-toggle"], [class*="select-trigger"], [class*="dropdown-trigger"], [class*="multiselect"], input[readonly], button, [tabindex="0"]';
   const isActionBtnText = (tn) => /seleziona tutti|deseleziona|calcola|salva|chiudi|annulla/.test(tn);
 
+  const isMainFormInput = (el) => {
+    const h = getHint(el);
+    return /\\b(cognome|surname|nome|first name|codice fiscale|taxcode|email|e mail|telefono|cellulare|mobile|phone|certificato)\\b/.test(h);
+  };
+
   const findTriggerInside = (scope, lbl) => {
     if (!scope) return null;
     const known = [...scope.querySelectorAll(TRIGGER_SEL)].filter((t) => {
       if (!isVisible(t) || t.tagName === 'SELECT' || t === lbl || t.contains(lbl)) return false;
       const tn = norm(t.textContent);
       if (isActionBtnText(tn)) return false;
-      if (t.tagName === 'INPUT' && t.type !== 'text' && t.type !== 'search') return false;
+      if (t.tagName === 'INPUT') {
+        if (t.type !== 'text' && t.type !== 'search') return false;
+        if (!t.readOnly && t.getAttribute('role') !== 'combobox' && !t.closest('.ng-select, .v-select, .multiselect, .p-dropdown, .p-multiselect, .choices, .select2')) return false;
+        if (isMainFormInput(t)) return false;
+      }
       if (t.tagName === 'BUTTON' && !tn && !t.querySelector('svg')) return false;
       return true;
     });
@@ -2043,6 +2115,42 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return fallback[0];
   };
 
+  const findTriggerBelowLabel = (lbl) => {
+    const lr = lbl.getBoundingClientRect();
+    const candidates = [...document.querySelectorAll('button, input[readonly], [role="combobox"], [aria-haspopup], [tabindex="0"], .ng-select-container, .ng-select, .p-dropdown, .p-multiselect, .select2-selection, .v-select, .vs__dropdown-toggle, mat-select, .multiselect__tags, .multiselect, .choices__inner, .dropdown-toggle, .custom-select, div, span, a')].filter((el) => {
+      if (!isVisible(el) || el === lbl || el.contains(lbl) || lbl.contains(el)) return false;
+      if (el.tagName === 'SELECT' || el.tagName === 'LABEL') return false;
+      if (el.querySelector('input[type="radio"], input[type="checkbox"], select')) return false;
+      if (el.tagName === 'INPUT' && (!el.readOnly && el.getAttribute('role') !== 'combobox')) return false;
+      if (el.tagName === 'INPUT' && isMainFormInput(el)) return false;
+      const tn = norm(el.textContent);
+      if (isActionBtnText(tn) || tn.length > 80) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < 90 || r.height < 24 || r.height > 92) return false;
+      const dy = r.top - lr.bottom;
+      if (dy < -8 || dy > 85) return false;
+      const dx = Math.abs(r.left - lr.left);
+      return dx <= 160;
+    });
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => {
+      const score = (el) => {
+        const tn = norm(el.textContent);
+        let s = 0;
+        if (tn.startsWith('seleziona una opzione') || tn.startsWith('seleziona opzione') || tn.startsWith('seleziona un') || tn === 'seleziona') s -= 40;
+        if (tn.includes('39 italy') || /^\\+?39\\b/.test(String(el.textContent || '').trim())) s -= 35;
+        if (el.matches('[role="combobox"], [aria-haspopup], button, input[readonly], .ng-select-container, .p-dropdown, .p-multiselect, .select2-selection, .v-select, .multiselect__tags, .choices__inner')) s -= 25;
+        if (el.getAttribute('tabindex') === '0') s -= 10;
+        const r = el.getBoundingClientRect();
+        s += Math.abs(r.top - lr.bottom) * 0.2;
+        s += (r.width * r.height) / 5000;
+        return s;
+      };
+      return score(a) - score(b);
+    });
+    return candidates[0];
+  };
+
   const findCustomTriggerForLabel = (labelMatcher, skipTexts = []) => {
     const candidates = [...document.querySelectorAll('label, .v-label, .control-label, strong, b, span, p, div')].filter((el) => {
       if (!isVisible(el) || el.children.length > 3) return false;
@@ -2054,10 +2162,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     });
     candidates.sort((a, b) => (a.textContent || '').length - (b.textContent || '').length);
     for (const lbl of candidates) {
+      const geoTrig = findTriggerBelowLabel(lbl);
+      if (geoTrig) return { trigger: geoTrig, scope: lbl.parentElement || document.body };
       let box = lbl.parentElement;
-      for (let d = 0; d < 5 && box && box !== document.body; d++) {
+      for (let d = 0; d < 4 && box && box !== document.body; d++) {
+        const textInputs = [...box.querySelectorAll('input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]):not([readonly])')].filter((i) => isVisible(i) && isMainFormInput(i));
+        if (textInputs.length > 0 && !labelMatcher('cellulare prefisso')) break;
         const lblCount = [...box.querySelectorAll('label')].filter((l) => !l.closest('[role="listbox"], [class*="dropdown-menu"], [class*="options"]')).length;
-        if (lblCount > 3 && d > 1) break;
+        if (lblCount > 2 && d > 1) break;
         const trig = findTriggerInside(box, lbl) || findTriggerInside(box.nextElementSibling, lbl);
         if (trig) return { trigger: trig, scope: box };
         box = box.parentElement;
@@ -2109,11 +2221,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return { el: null, count: merged.length };
   };
 
-  const findOverlaySearchInput = (beforeSet, scope) => {
-    const inputs = [...document.querySelectorAll('input[type="text"], input[type="search"], input:not([type])')].filter((i) => isVisible(i) && !i.readOnly);
-    const fresh = inputs.find((i) => !beforeSet.has(i));
+  const findOverlaySearchInput = (beforeSet, trigger) => {
+    const inputs = [...document.querySelectorAll('input[type="text"], input[type="search"], input:not([type])')].filter((i) => isVisible(i) && !i.readOnly && !isMainFormInput(i));
+    const isInOverlay = (i) => Boolean(i.closest('[role="listbox"], [role="dialog"], .dropdown-menu, .ng-dropdown-panel, .p-dropdown-panel, .p-multiselect-panel, .select2-dropdown, .vs__dropdown-menu, .multiselect__content-wrapper'));
+    const hasSearchHint = (i) => /cerca|search|filtr|filter/i.test([i.getAttribute('placeholder'), i.getAttribute('aria-label'), i.getAttribute('name'), i.className].filter(Boolean).join(' '));
+    const fresh = inputs.find((i) => !beforeSet.has(i) && (isInOverlay(i) || hasSearchHint(i) || (trigger && trigger.contains(i))));
     if (fresh) return fresh;
-    return scope ? inputs.find((i) => scope.contains(i)) || null : null;
+    return (trigger ? inputs.find((i) => trigger.contains(i)) : null) || null;
   };
 
   const isAlreadySelected = (trigger, scope, val, isMulti) => {
@@ -2134,6 +2248,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     await sleep(100);
   };
 
+  const hasNewVisibleNodes = (beforeSet) => [...document.querySelectorAll('li, label, button, div, span, a, [role="option"]')].some((el) => !beforeSet.has(el) && isVisible(el));
+
+  const openDropdownSmart = async (trigger, beforeSet) => {
+    try { trigger.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch {}
+    await sleep(60);
+    trigger.click();
+    await sleep(220);
+    if (trigger.getAttribute('aria-expanded') === 'true' || hasNewVisibleNodes(beforeSet)) return;
+    const r = trigger.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.right - Math.min(20, r.width / 4), r.top + r.height / 2) || trigger;
+    hit.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    hit.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+    hit.click();
+    await sleep(220);
+  };
+
   const fillCustomDropdown = async (labelMatcher, wantedRaw, isMulti, skipTexts = [], debugLog = null, debugKey = '') => {
     const wanted = (Array.isArray(wantedRaw) ? wantedRaw : [wantedRaw]).map((v) => String(v || '').trim()).filter(Boolean);
     if (!wanted.length) return false;
@@ -2145,8 +2275,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const { trigger, scope } = found;
     if (wanted.every((w) => isAlreadySelected(trigger, scope, w, isMulti))) return true;
     const beforeSet = snapshotVisible();
-    fireClick(trigger);
-    await sleep(180);
+    await openDropdownSmart(trigger, beforeSet);
     let ok = false;
     let lastCount = 0;
     for (const val of wanted) {
@@ -2158,7 +2287,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         await sleep(110);
       }
       if (!hit) {
-        const searchEl = findOverlaySearchInput(beforeSet, scope);
+        const searchEl = findOverlaySearchInput(beforeSet, trigger);
         if (searchEl) {
           setNativeValue(searchEl, val);
           await sleep(280);
@@ -2312,8 +2441,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     };
     const fields = document.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select');
     for (const el of fields) {
+      if (el.closest('[role="listbox"], .dropdown-menu, .ng-dropdown-panel, .p-dropdown-panel, .p-multiselect-panel, .select2-dropdown')) continue;
       const hint = getHint(el);
-      if (!hint) continue;
+      if (!hint || /\\b(cerca|search|filtr)\\b/.test(hint)) continue;
       if (el.tagName === 'SELECT') {
         const sval = readSelectValues(el);
         if (Array.isArray(sval)) {
@@ -2386,9 +2516,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const fillAcsiFields = async (rawData) => {
     if (!rawData) return;
     const data = withFixedDefaults(rawData);
-    suppressUntil = Date.now() + 1800;
+    isFilling = true;
+    suppressUntil = Date.now() + 10000;
     const phoneParts = splitPhone(data.telefono);
     const done = new Set();
+    let lastDebug = [];
+    try {
 
     const runPass = async () => {
       const fields = document.querySelectorAll('input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select');
@@ -2445,8 +2578,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     await runPass();
     await sleep(400);
-    const lastDebug = await runPass();
-    suppressUntil = Date.now() + 700;
+    lastDebug = await runPass();
+    } finally {
+      isFilling = false;
+      suppressUntil = Date.now() + 1500;
+    }
 
     const expected = ['cognome', 'nome', 'cf', 'email', 'telefono', 'senzaCfItaliano', 'personaConDisabilita', 'qualificaAcsi', 'disciplineAcsi', 'assicurazioneAcsi', 'consenso24', 'consenso25', 'autorizzazioneImmagine'].filter((k) => {
       if (k === 'senzaCfItaliano' || k === 'personaConDisabilita') return true;
@@ -2454,13 +2590,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return Array.isArray(v) ? v.length > 0 : Boolean(v);
     });
     const missing = expected.filter((k) => !done.has(k));
-    console.log('[DIS_ASTER v1.5.0] Compilati:', done.size, [...done], 'Mancanti:', missing, 'Dropdown:', lastDebug);
+    console.log('[DIS_ASTER v1.6.0] Compilati:', done.size, [...done], 'Mancanti:', missing, 'Dropdown:', lastDebug);
     showSyncToast(done.size, missing);
   };
 
   if (isAcsiSite) {
     const pushFromAcsi = () => {
-      if (Date.now() < suppressUntil) return;
+      if (isFilling || Date.now() < suppressUntil) return;
       const data = readAcsiFields();
       const hasAny =
         data.cognome ||
@@ -2528,6 +2664,55 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       chrome.runtime.sendMessage({ type: 'SYNC_UPDATE', direction: 'ACSI_TO_APP', data }).catch(() => {});
       sendResponse({ ok: true, data });
     }
+    if (msg.type === 'INSPECT_ACSI_DOM' && isAcsiSite) {
+      (async () => {
+        const describeEl = (el) => el ? {
+          tag: el.tagName,
+          id: el.id || '',
+          name: el.getAttribute('name') || '',
+          role: el.getAttribute('role') || '',
+          tabindex: el.getAttribute('tabindex') || '',
+          ariaHasPopup: el.getAttribute('aria-haspopup') || '',
+          ariaExpanded: el.getAttribute('aria-expanded') || '',
+          cls: String(el.className || '').slice(0, 120),
+          text: String(el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 60),
+          outer: el.outerHTML.slice(0, 260),
+        } : null;
+        const specs = [
+          ['tessera', (t) => /\\btessera\\b/.test(t), ['numero', 'altra', 'tesserato', 'inserimento']],
+          ['cellulare', (t) => t.includes('cellulare') || t.includes('prefiss'), []],
+          ['qualifica', (t) => t.includes('qualifica'), []],
+          ['disciplineAcsi', (t) => t.includes('discipline acsi') || t.includes('disciplina acsi'), []],
+          ['disciplineConi', (t) => t.includes('discipline coni') || t.includes('disciplina coni'), []],
+          ['assicurazione', (t) => t.includes('assicurazione') || t.includes('polizza'), []],
+          ['certificato', (t) => t.includes('certificato'), []],
+        ];
+        const fields = {};
+        for (const [key, matcher, skip] of specs) {
+          const hit = findCustomTriggerForLabel(matcher, skip);
+          fields[key] = hit ? { trigger: describeEl(hit.trigger), parent: describeEl(hit.trigger.parentElement) } : { trigger: null };
+        }
+        const selects = [...document.querySelectorAll('select')].filter((s) => isVisible(s)).map((s) => ({
+          id: s.id || '', name: s.name || '', multiple: s.multiple, hint: getHint(s).slice(0, 60), opts: s.options.length,
+        }));
+        const qual = findCustomTriggerForLabel((t) => t.includes('qualifica'), []);
+        let qualTest = null;
+        if (qual) {
+          const b = snapshotVisible();
+          await openDropdownSmart(qual.trigger, b);
+          await sleep(250);
+          const fresh = [...document.querySelectorAll('li, label, button, div, span, a, input')].filter((el) => !b.has(el) && isVisible(el));
+          qualTest = {
+            newCount: fresh.length,
+            samples: fresh.slice(0, 8).map((el) => ({ tag: el.tagName, cls: String(el.className || '').slice(0, 80), role: el.getAttribute('role') || '', txt: String(el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 50) })),
+          };
+          await closeDropdown();
+        }
+        const report = JSON.stringify({ url: location.href, version: '1.6.0', fields, selects, qualTest }, null, 2);
+        sendResponse({ ok: true, report });
+      })();
+      return true;
+    }
     return false;
   });
 })();`;
@@ -2550,7 +2735,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   </style>
 </head>
 <body>
-  <h1>APS DIS_ASTER ↔ ACSI <span style="font-size:11px;color:#a1a1aa;font-weight:500;">v1.5.0</span></h1>
+  <h1>APS DIS_ASTER ↔ ACSI <span style="font-size:11px;color:#a1a1aa;font-weight:500;">v1.6.0</span></h1>
   <p>Sincronizza automaticamente i campi tra ACSI Online e il modulo tesseramento (con valori fissi preimpostati).</p>
   <div class="card">
     <div class="row">
@@ -2561,6 +2746,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   <div class="card" id="preview">Nessun dato sincronizzato ancora.</div>
   <button id="pushToAcsi" class="primary" type="button">Compila scheda su ACSI</button>
   <button id="readFromAcsi" class="secondary" type="button">Leggi scheda da ACSI</button>
+  <button id="inspectAcsi" class="secondary" type="button" style="font-size:11px;color:#a1a1aa;font-weight:500;">Copia diagnostica campi ACSI</button>
+  <div id="diagMsg" style="font-size:11px;color:#fbbf24;margin-top:6px;display:none;"></div>
+  <textarea id="diagBox" rows="4" readonly style="display:none;width:100%;box-sizing:border-box;margin-top:6px;background:#0b0d12;color:#e4e4e7;border:1px solid #2b303d;border-radius:6px;padding:6px;font:10px monospace;"></textarea>
   <script src="popup.js"></script>
 </body>
 </html>`;
@@ -2627,6 +2815,35 @@ document.getElementById('readFromAcsi').addEventListener('click', () => {
         chrome.runtime.sendMessage({ type: 'MANUAL_PUSH_TO_TABS', target: 'app' }, () => window.close());
       });
     }
+  });
+});
+
+document.getElementById('inspectAcsi').addEventListener('click', () => {
+  const msgEl = document.getElementById('diagMsg');
+  const boxEl = document.getElementById('diagBox');
+  msgEl.style.display = 'block';
+  msgEl.textContent = 'Analisi pagina ACSI in corso...';
+  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+    const tab = tabs[0];
+    if (!tab?.id) {
+      msgEl.textContent = 'Apri prima la scheda di acsionline.org.';
+      return;
+    }
+    chrome.tabs.sendMessage(tab.id, { type: 'INSPECT_ACSI_DOM' }, async (res) => {
+      if (chrome.runtime.lastError || !res?.report) {
+        msgEl.textContent = 'Apri la scheda di acsionline.org e ricaricala dopo l’aggiornamento.';
+        return;
+      }
+      boxEl.style.display = 'block';
+      boxEl.value = res.report;
+      try {
+        await navigator.clipboard.writeText(res.report);
+        msgEl.textContent = 'Diagnostica copiata! Incollala qui in chat.';
+      } catch {
+        boxEl.select();
+        msgEl.textContent = 'Seleziona il testo qui sotto e premi Ctrl+C.';
+      }
+    });
   });
 });
 

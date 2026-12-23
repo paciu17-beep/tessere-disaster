@@ -1078,6 +1078,57 @@ export function SocioForm({
           const ref = await addDoc(collection(db, 'soci'), createPayload);
           createdId = ref.id;
         } catch (err) {
+          if (isAdmin) {
+            const rawMsg = err instanceof Error ? err.message : String(err);
+            const code =
+              err && typeof err === 'object' && 'code' in err
+                ? String((err as { code?: unknown }).code || '')
+                : '';
+            const diag = {
+              code,
+              isAdmin,
+              keysCount: Object.keys(createPayload).length,
+              keys: Object.keys(createPayload).sort(),
+              cognomeLen: normalized.cognome.length,
+              nomeLen: normalized.nome.length,
+              cfLen: normalized.cf.length,
+              cfOkIt:
+                /^[A-Z]{6}[0-9LMNPQRSTUV]{2}[ABCDEHLMPRST][0-9LMNPQRSTUV]{2}[A-Z][0-9LMNPQRSTUV]{3}[A-Z]$/.test(
+                  normalized.cf
+                ),
+              cfOkFor:
+                normalized.cf === '' || /^[A-Z0-9-]{1,40}$/.test(normalized.cf),
+              emailLen: normalized.email.length,
+              emailOk:
+                normalized.email === '' ||
+                /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized.email),
+              telLen: normalized.telefono.length,
+              telOk:
+                normalized.telefono === '' ||
+                /^[+0-9\s()-]{6,25}$/.test(normalized.telefono),
+              regDateLen: todayFormatted.length,
+              senzaCf: normalized.senzaCfItaliano,
+              disab: normalized.personaConDisabilita,
+              tesseraTipoLen: normalized.tipoTesseraAcsi.length,
+              certLen: normalized.dataCertificatoMedico.length,
+              qualLen: normalized.qualificaAcsi.length,
+              discAcsiLen: normalized.disciplineAcsi.length,
+              discConiLen: normalized.disciplineConi.length,
+              assicLen: normalized.assicurazioneAcsi.length,
+              statuto: createPayload.accettoStatuto,
+              privacy: createPayload.accettoPrivacy,
+              uidMatch: createPayload.submittedByUid === user.uid,
+              rawMsg,
+            };
+            console.error('Firestore CREATE diag:', JSON.stringify(diag));
+            try {
+              handleFirestoreError(err, OperationType.CREATE, 'soci');
+            } catch (wrapped) {
+              const base =
+                wrapped instanceof Error ? wrapped.message : String(wrapped);
+              throw new Error(`${base}\nDIAG:${JSON.stringify(diag)}`);
+            }
+          }
           handleFirestoreError(err, OperationType.CREATE, 'soci');
         }
 
@@ -3393,7 +3444,7 @@ export function SocioForm({
           {submitError && (
             <div
               role="alert"
-              className="bg-red-500/10 border border-red-500/30 text-red-300 text-sm rounded-lg px-4 py-3"
+              className="bg-red-500/10 border border-red-500/30 text-red-300 text-xs sm:text-sm rounded-lg px-4 py-3 whitespace-pre-wrap break-all"
             >
               {submitError}
             </div>

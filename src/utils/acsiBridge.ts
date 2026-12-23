@@ -1541,7 +1541,14 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     return true;
   };
   const stripCodePrefix = (s) => String(s || '').replace(/^\\s*[A-Za-z0-9]{1,10}\\s*[-–—]\\s*/, '').trim();
-  const findMsOption = (listEl, rawVal) => {
+  const ACSI_DISCIPLINE_ALIASES = {
+    'culturale ricreativa': ['circolo culturale', 'promozione sociale'],
+    'attivita ricreativa': ['circolo culturale', 'promozione sociale'],
+    'arti e cultura': ['circolo culturale', 'letteratura'],
+    'attivita sociali e aps': ['promozione sociale', 'volontariato'],
+    'musica e spettacolo': ['musica', 'attivita teatrali e spettacolo'],
+  };
+  const findMsOption = (listEl, rawVal, inputId = '') => {
     if (!listEl) return null;
     const opts = [...listEl.querySelectorAll('.multiselect__option, [role="option"], li')].filter((el) => {
       if (!el || el.classList.contains('multiselect__option--disabled')) return false;
@@ -1551,7 +1558,18 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
       if (el.tagName === 'LI' && el.querySelector('.multiselect__option')) return false;
       return true;
     });
-    const targets = [...new Set([norm(rawVal), norm(stripCodePrefix(rawVal))].filter(Boolean))];
+    const baseTargets = [...new Set([norm(rawVal), norm(stripCodePrefix(rawVal))].filter(Boolean))];
+    const targets = [...baseTargets];
+    if (inputId === 'activities') {
+      for (const bt of baseTargets) {
+        const aliases = ACSI_DISCIPLINE_ALIASES[bt];
+        if (aliases) {
+          for (const a of aliases) {
+            if (!targets.includes(a)) targets.push(a);
+          }
+        }
+      }
+    }
     for (const target of targets) {
       const exact = opts.find((o) => norm(o.textContent) === target);
       if (exact) return exact;
@@ -1584,12 +1602,19 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     return null;
   };
   const readMsSelected = (ms) => {
-    const tags = [...ms.querySelectorAll('.multiselect__tag')].map((t) => norm(t.textContent)).filter(Boolean);
+    const tags = [...ms.querySelectorAll('.multiselect__tag')].map((t) => norm(t.querySelector('span')?.textContent || t.textContent)).filter(Boolean);
     const single = ms.querySelector('.multiselect__single');
     if (single && norm(single.textContent) && !isPlaceholder(single.textContent)) return [norm(single.textContent), ...tags];
+    const owns = ms.getAttribute('aria-owns');
+    const list = (owns && document.getElementById(owns)) || ms.querySelector('.multiselect__content');
+    if (list) {
+      const selOpts = [...list.querySelectorAll('.multiselect__option--selected')].map((o) => norm(o.textContent)).filter((t) => t && !isPlaceholder(t));
+      if (selOpts.length) return [...new Set([...tags, ...selOpts])];
+    }
     return tags;
   };
-  const setVueMultiselect = async (inputId, wantedRaw, isMulti, debugLog = null, debugKey = '') => {
+  const setVueMultiselect = async (inputId, wantedRaw, isMulti, debugLog = null, debugKey = '', optsCfg = null) => {
+    const pickFirstMatch = Boolean(optsCfg && optsCfg.pickFirstMatch);
     const input = document.getElementById(inputId);
     const ms = input ? input.closest('.multiselect') : null;
     if (!ms) {
@@ -1598,13 +1623,21 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     }
     const wanted = (Array.isArray(wantedRaw) ? wantedRaw : [wantedRaw]).map((v) => String(v || '').trim()).filter(Boolean);
     if (!wanted.length) return false;
-    const isAlready = (w) => {
-      const cur = readMsSelected(ms);
+    const matchesCur = (w, curList) => {
       const wn = norm(w);
       const ws = norm(stripCodePrefix(w));
-      return cur.some((c) => c === wn || c === ws || (wn && c.includes(wn)) || (ws.length >= 4 && c.includes(ws)) || (c.length >= 4 && wn.includes(c)));
+      const checks = [wn, ws];
+      if (inputId === 'activities') {
+        for (const c of [wn, ws]) {
+          const al = ACSI_DISCIPLINE_ALIASES[c];
+          if (al) checks.push(...al);
+        }
+      }
+      return curList.some((c) => checks.some((k) => k && (c === k || c.includes(k) || (c.length >= 4 && k.includes(c)))));
     };
-    if (wanted.every(isAlready)) {
+    const isAlready = (w) => matchesCur(w, readMsSelected(ms));
+    const alreadyDone = pickFirstMatch ? wanted.some(isAlready) : wanted.every(isAlready);
+    if (alreadyDone) {
       if (debugLog) debugLog.push({ field: debugKey, mode: 'vue-ms', found: true, already: true, cur: readMsSelected(ms) });
       return true;
     }
@@ -1614,51 +1647,63 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
     };
     try { ms.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch {}
     await sleep(60);
-    const arrow = ms.querySelector('.multiselect__select');
-    if (arrow) {
-      arrow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-      arrow.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
-      arrow.click();
+    if (!ms.classList.contains('multiselect--active')) {
+      const arrow = ms.querySelector('.multiselect__select');
+      if (arrow) {
+        arrow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        arrow.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+        arrow.click();
+      }
+      input.focus();
+      await sleep(200);
     }
-    input.focus();
-    await sleep(200);
     let okCount = 0;
     let sampleOpts = [];
     for (const val of wanted) {
-      if (isAlready(val)) { okCount++; continue; }
+      if (isAlready(val)) {
+        okCount++;
+        if (pickFirstMatch) break;
+        continue;
+      }
       let list = getList();
       let opt = null;
-      for (let attempt = 0; attempt < 8; attempt++) {
+      for (let attempt = 0; attempt < 6; attempt++) {
         list = getList();
-        opt = findMsOption(list, val);
+        opt = findMsOption(list, val, inputId);
         if (opt) break;
-        await sleep(110);
+        await sleep(90);
       }
       if (!opt) {
         const cleanSearch = stripCodePrefix(val) || val;
         setVal(input, cleanSearch);
-        await sleep(280);
+        await sleep(240);
         list = getList();
-        opt = findMsOption(list, val);
+        opt = findMsOption(list, val, inputId);
+        if (!opt) {
+          setVal(input, '');
+          await sleep(120);
+        }
       }
       if (list) {
-        sampleOpts = [...list.querySelectorAll('.multiselect__option')].slice(0, 6).map((o) => String(o.textContent || '').trim().slice(0, 40));
+        sampleOpts = [...list.querySelectorAll('.multiselect__option')].slice(0, 8).map((o) => String(o.textContent || '').trim().slice(0, 45));
       }
       if (opt) {
         if (!opt.classList.contains('multiselect__option--selected')) {
           opt.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-          opt.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
-          opt.click();
+          await sleep(120);
+          if (!isAlready(val) && !opt.classList.contains('multiselect__option--selected')) {
+            opt.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+            opt.click();
+            await sleep(160);
+          }
         }
-        await sleep(180);
         if (isAlready(val) || opt.classList.contains('multiselect__option--selected')) {
           okCount++;
-        } else {
-          okCount++;
+          if (pickFirstMatch) break;
         }
       }
     }
-    if (isMulti || okCount === 0) {
+    if (isMulti || okCount === 0 || ms.classList.contains('multiselect--active')) {
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       input.blur();
       await sleep(100);
@@ -1721,10 +1766,16 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
       }
     }
     const debugLog = [];
-    if (!done.has('tipoTesseraAcsi') && data.tipoTesseraAcsi) {
-      const msRes = await setVueMultiselect('idmembercard', data.tipoTesseraAcsi, false, debugLog, 'tipoTesseraAcsi');
+    const cardCandidates = [];
+    const rawCard = String(data.tipoTesseraAcsi || '').trim();
+    if (rawCard) cardCandidates.push(rawCard);
+    const insClean = stripCodePrefix(data.assicurazioneAcsi);
+    if (insClean && !cardCandidates.some((c) => norm(c) === norm(insClean))) cardCandidates.push(insClean);
+    if (!cardCandidates.some((c) => norm(c) === 'culturale ricreativa')) cardCandidates.push('Culturale Ricreativa');
+    if (!done.has('tipoTesseraAcsi') && cardCandidates.length) {
+      const msRes = await setVueMultiselect('idmembercard', cardCandidates, false, debugLog, 'tipoTesseraAcsi', { pickFirstMatch: true });
       if (msRes === true) done.add('tipoTesseraAcsi');
-      else if (msRes === null && await fillCustomDropdown((t) => /\\btessera\\b/.test(t), data.tipoTesseraAcsi, false, ['numero', 'altra', 'tesserato', 'inserimento'], debugLog, 'tipoTesseraAcsi')) done.add('tipoTesseraAcsi');
+      else if (msRes === null && rawCard && await fillCustomDropdown((t) => /\\btessera\\b/.test(t), rawCard, false, ['numero', 'altra', 'tesserato', 'inserimento'], debugLog, 'tipoTesseraAcsi')) done.add('tipoTesseraAcsi');
     }
     if (!done.has('qualificaAcsi') && data.qualificaAcsi) {
       const msRes = await setVueMultiselect('idroletype', data.qualificaAcsi, false, debugLog, 'qualificaAcsi');
@@ -1752,13 +1803,13 @@ export function buildFillAcsiConsoleScript(member: AcsiSyncMemberData): string {
   await sleep(450);
   const lastDebug = await runPass();
   const matched = [...done];
-  const expected = ['cognome', 'nome', 'cf', 'email', 'telefono', 'senzaCfItaliano', 'personaConDisabilita', 'qualificaAcsi', 'disciplineAcsi', 'assicurazioneAcsi', 'consenso24', 'consenso25', 'autorizzazioneImmagine'].filter((k) => {
-    if (k === 'senzaCfItaliano' || k === 'personaConDisabilita') return true;
+  const expected = ['cognome', 'nome', 'cf', 'email', 'telefono', 'senzaCfItaliano', 'tipoTesseraAcsi', 'personaConDisabilita', 'qualificaAcsi', 'disciplineAcsi', 'assicurazioneAcsi', 'consenso24', 'consenso25', 'autorizzazioneImmagine'].filter((k) => {
+    if (k === 'senzaCfItaliano' || k === 'personaConDisabilita' || k === 'tipoTesseraAcsi') return true;
     const v = data[k];
     return Array.isArray(v) ? v.length > 0 : Boolean(v);
   });
   const missing = expected.filter((k) => !done.has(k));
-  console.log('[DIS_ASTER v1.7.0] Compilati:', matched.length, matched, 'Mancanti:', missing, 'Dropdown:', lastDebug);
+  console.log('[DIS_ASTER v1.7.1] Compilati:', matched.length, matched, 'Mancanti:', missing, 'Dropdown:', lastDebug);
   return { filled: matched.length, matched, missing, dropdownDebug: lastDebug };
 })();`;
 }
@@ -1934,7 +1985,7 @@ export async function generateAcsiChromeExtensionZip(): Promise<Blob> {
   const manifest = {
     manifest_version: 3,
     name: 'APS DIS_ASTER ↔ ACSI Online Sync',
-    version: '1.7.0',
+    version: '1.7.1',
     description:
       'Sincronizza in tempo reale anagrafica, campi ACSI con valori fissi preimpostati (No senza CF, No disabilità, +39, Socio Ordinario, Culturale Ricreativa, 101 - Culturale Ricreativa) e consensi (2.4, 2.5, immagine) tra acsionline.org e APS DIS_ASTER.',
     permissions: ['storage', 'tabs'],
@@ -2641,7 +2692,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       const single = ms.querySelector('.multiselect__single');
       const txt = single ? String(single.textContent || '').trim() : '';
-      return txt && !isPlaceholder(txt) ? txt : '';
+      if (txt && !isPlaceholder(txt)) return txt;
+      const owns = ms.getAttribute('aria-owns');
+      const list = (owns && document.getElementById(owns)) || ms.querySelector('.multiselect__content');
+      const selOpt = list ? list.querySelector('.multiselect__option--selected') : null;
+      const selTxt = selOpt ? String(selOpt.textContent || '').trim() : '';
+      return selTxt && !isPlaceholder(selTxt) ? selTxt : '';
     };
     const msTessera = readVueMs('idmembercard', false);
     if (msTessera) data.tipoTesseraAcsi = msTessera;
@@ -2700,7 +2756,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   const stripCodePrefix = (s) => String(s || '').replace(/^\\s*[A-Za-z0-9]{1,10}\\s*[-–—]\\s*/, '').trim();
 
-  const findMsOption = (listEl, rawVal) => {
+  const ACSI_DISCIPLINE_ALIASES = {
+    'culturale ricreativa': ['circolo culturale', 'promozione sociale'],
+    'attivita ricreativa': ['circolo culturale', 'promozione sociale'],
+    'arti e cultura': ['circolo culturale', 'letteratura'],
+    'attivita sociali e aps': ['promozione sociale', 'volontariato'],
+    'musica e spettacolo': ['musica', 'attivita teatrali e spettacolo'],
+  };
+
+  const findMsOption = (listEl, rawVal, inputId = '') => {
     if (!listEl) return null;
     const opts = [...listEl.querySelectorAll('.multiselect__option, [role="option"], li')].filter((el) => {
       if (!el || el.classList.contains('multiselect__option--disabled')) return false;
@@ -2710,7 +2774,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (el.tagName === 'LI' && el.querySelector('.multiselect__option')) return false;
       return true;
     });
-    const targets = [...new Set([norm(rawVal), norm(stripCodePrefix(rawVal))].filter(Boolean))];
+    const baseTargets = [...new Set([norm(rawVal), norm(stripCodePrefix(rawVal))].filter(Boolean))];
+    const targets = [...baseTargets];
+    if (inputId === 'activities') {
+      for (const bt of baseTargets) {
+        const aliases = ACSI_DISCIPLINE_ALIASES[bt];
+        if (aliases) {
+          for (const a of aliases) {
+            if (!targets.includes(a)) targets.push(a);
+          }
+        }
+      }
+    }
     for (const target of targets) {
       const exact = opts.find((o) => norm(o.textContent) === target);
       if (exact) return exact;
@@ -2747,10 +2822,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const tags = [...ms.querySelectorAll('.multiselect__tag')].map((t) => norm(t.querySelector('span')?.textContent || t.textContent)).filter(Boolean);
     const single = ms.querySelector('.multiselect__single');
     if (single && norm(single.textContent) && !isPlaceholder(single.textContent)) return [norm(single.textContent), ...tags];
+    const owns = ms.getAttribute('aria-owns');
+    const list = (owns && document.getElementById(owns)) || ms.querySelector('.multiselect__content');
+    if (list) {
+      const selOpts = [...list.querySelectorAll('.multiselect__option--selected')].map((o) => norm(o.textContent)).filter((t) => t && !isPlaceholder(t));
+      if (selOpts.length) return [...new Set([...tags, ...selOpts])];
+    }
     return tags;
   };
 
-  const setVueMultiselect = async (inputId, wantedRaw, isMulti, debugLog = null, debugKey = '') => {
+  const setVueMultiselect = async (inputId, wantedRaw, isMulti, debugLog = null, debugKey = '', optsCfg = null) => {
+    const pickFirstMatch = Boolean(optsCfg && optsCfg.pickFirstMatch);
     const input = document.getElementById(inputId);
     const ms = input ? input.closest('.multiselect') : null;
     if (!ms) {
@@ -2759,13 +2841,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
     const wanted = (Array.isArray(wantedRaw) ? wantedRaw : [wantedRaw]).map((v) => String(v || '').trim()).filter(Boolean);
     if (!wanted.length) return false;
-    const isAlready = (w) => {
-      const cur = readMsSelected(ms);
+    const matchesCur = (w, curList) => {
       const wn = norm(w);
       const ws = norm(stripCodePrefix(w));
-      return cur.some((c) => c === wn || c === ws || (wn && c.includes(wn)) || (ws.length >= 4 && c.includes(ws)) || (c.length >= 4 && wn.includes(c)));
+      const checks = [wn, ws];
+      if (inputId === 'activities') {
+        for (const c of [wn, ws]) {
+          const al = ACSI_DISCIPLINE_ALIASES[c];
+          if (al) checks.push(...al);
+        }
+      }
+      return curList.some((c) => checks.some((k) => k && (c === k || c.includes(k) || (c.length >= 4 && k.includes(c)))));
     };
-    if (wanted.every(isAlready)) {
+    const isAlready = (w) => matchesCur(w, readMsSelected(ms));
+    const alreadyDone = pickFirstMatch ? wanted.some(isAlready) : wanted.every(isAlready);
+    if (alreadyDone) {
       if (debugLog) debugLog.push({ field: debugKey, mode: 'vue-ms', found: true, already: true, cur: readMsSelected(ms) });
       return true;
     }
@@ -2775,32 +2865,42 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     };
     try { ms.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch {}
     await sleep(60);
-    const arrow = ms.querySelector('.multiselect__select');
-    if (arrow) {
-      arrow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-      arrow.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
-      arrow.click();
+    if (!ms.classList.contains('multiselect--active')) {
+      const arrow = ms.querySelector('.multiselect__select');
+      if (arrow) {
+        arrow.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+        arrow.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+        arrow.click();
+      }
+      input.focus();
+      await sleep(200);
     }
-    input.focus();
-    await sleep(200);
     let okCount = 0;
     let sampleOpts = [];
     for (const val of wanted) {
-      if (isAlready(val)) { okCount++; continue; }
+      if (isAlready(val)) {
+        okCount++;
+        if (pickFirstMatch) break;
+        continue;
+      }
       let list = getList();
       let opt = null;
-      for (let attempt = 0; attempt < 8; attempt++) {
+      for (let attempt = 0; attempt < 6; attempt++) {
         list = getList();
-        opt = findMsOption(list, val);
+        opt = findMsOption(list, val, inputId);
         if (opt) break;
-        await sleep(110);
+        await sleep(90);
       }
       if (!opt) {
         const cleanSearch = stripCodePrefix(val) || val;
         setNativeValue(input, cleanSearch);
-        await sleep(280);
+        await sleep(240);
         list = getList();
-        opt = findMsOption(list, val);
+        opt = findMsOption(list, val, inputId);
+        if (!opt) {
+          setNativeValue(input, '');
+          await sleep(120);
+        }
       }
       if (list) {
         sampleOpts = [...list.querySelectorAll('.multiselect__option')].slice(0, 8).map((o) => String(o.textContent || '').trim().slice(0, 45));
@@ -2808,14 +2908,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (opt) {
         if (!opt.classList.contains('multiselect__option--selected')) {
           opt.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-          opt.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
-          opt.click();
+          await sleep(120);
+          if (!isAlready(val) && !opt.classList.contains('multiselect__option--selected')) {
+            opt.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+            opt.click();
+            await sleep(160);
+          }
         }
-        await sleep(180);
-        okCount++;
+        if (isAlready(val) || opt.classList.contains('multiselect__option--selected')) {
+          okCount++;
+          if (pickFirstMatch) break;
+        }
       }
     }
-    if (isMulti || okCount === 0) {
+    if (isMulti || okCount === 0 || ms.classList.contains('multiselect--active')) {
       input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       input.blur();
       await sleep(100);
@@ -2888,10 +2994,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
       }
       const debugLog = [];
-      if (!done.has('tipoTesseraAcsi') && data.tipoTesseraAcsi) {
-        const msRes = await setVueMultiselect('idmembercard', data.tipoTesseraAcsi, false, debugLog, 'tipoTesseraAcsi');
+      const cardCandidates = [];
+      const rawCard = String(data.tipoTesseraAcsi || '').trim();
+      if (rawCard) cardCandidates.push(rawCard);
+      const insClean = stripCodePrefix(data.assicurazioneAcsi);
+      if (insClean && !cardCandidates.some((c) => norm(c) === norm(insClean))) cardCandidates.push(insClean);
+      if (!cardCandidates.some((c) => norm(c) === 'culturale ricreativa')) cardCandidates.push('Culturale Ricreativa');
+      if (!done.has('tipoTesseraAcsi') && cardCandidates.length) {
+        const msRes = await setVueMultiselect('idmembercard', cardCandidates, false, debugLog, 'tipoTesseraAcsi', { pickFirstMatch: true });
         if (msRes === true) done.add('tipoTesseraAcsi');
-        else if (msRes === null && await fillCustomDropdown((t) => /\\btessera\\b/.test(t), data.tipoTesseraAcsi, false, ['numero', 'altra', 'tesserato', 'inserimento'], debugLog, 'tipoTesseraAcsi')) done.add('tipoTesseraAcsi');
+        else if (msRes === null && rawCard && await fillCustomDropdown((t) => /\\btessera\\b/.test(t), rawCard, false, ['numero', 'altra', 'tesserato', 'inserimento'], debugLog, 'tipoTesseraAcsi')) done.add('tipoTesseraAcsi');
       }
       if (!done.has('qualificaAcsi') && data.qualificaAcsi) {
         const msRes = await setVueMultiselect('idroletype', data.qualificaAcsi, false, debugLog, 'qualificaAcsi');
@@ -2924,13 +3036,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       suppressUntil = Date.now() + 1500;
     }
 
-    const expected = ['cognome', 'nome', 'cf', 'email', 'telefono', 'senzaCfItaliano', 'personaConDisabilita', 'qualificaAcsi', 'disciplineAcsi', 'assicurazioneAcsi', 'consenso24', 'consenso25', 'autorizzazioneImmagine'].filter((k) => {
-      if (k === 'senzaCfItaliano' || k === 'personaConDisabilita') return true;
+    const expected = ['cognome', 'nome', 'cf', 'email', 'telefono', 'senzaCfItaliano', 'tipoTesseraAcsi', 'personaConDisabilita', 'qualificaAcsi', 'disciplineAcsi', 'assicurazioneAcsi', 'consenso24', 'consenso25', 'autorizzazioneImmagine'].filter((k) => {
+      if (k === 'senzaCfItaliano' || k === 'personaConDisabilita' || k === 'tipoTesseraAcsi') return true;
       const v = data[k];
       return Array.isArray(v) ? v.length > 0 : Boolean(v);
     });
     const missing = expected.filter((k) => !done.has(k));
-    console.log('[DIS_ASTER v1.7.0] Compilati:', done.size, [...done], 'Mancanti:', missing, 'Dropdown:', lastDebug);
+    console.log('[DIS_ASTER v1.7.1] Compilati:', done.size, [...done], 'Mancanti:', missing, 'Dropdown:', lastDebug);
     showSyncToast(done.size, missing);
   };
 
@@ -3035,19 +3147,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const selects = [...document.querySelectorAll('select')].filter((s) => isVisible(s)).map((s) => ({
           id: s.id || '', name: s.name || '', multiple: s.multiple, hint: getHint(s).slice(0, 60), opts: s.options.length,
         }));
-        const qual = findCustomTriggerForLabel((t) => t.includes('qualifica'), []);
-        let qualTest = null;
-        if (qual) {
-          const b = snapshotVisible();
-          await openDropdownSmart(qual.trigger, b);
-          await sleep(250);
-          const fresh = [...document.querySelectorAll('li, label, button, div, span, a, input')].filter((el) => !b.has(el) && isVisible(el));
-          qualTest = {
-            newCount: fresh.length,
-            samples: fresh.slice(0, 8).map((el) => ({ tag: el.tagName, cls: String(el.className || '').slice(0, 80), role: el.getAttribute('role') || '', txt: String(el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 50) })),
-          };
-          await closeDropdown();
-        }
+        const phoneLocal = document.querySelector('input.phone-number-local-input');
+        const certDate = document.querySelector('input.mx-input');
+        const specialInputs = {
+          phoneLocal: phoneLocal ? { present: true, type: phoneLocal.type || '', hasValue: Boolean((phoneLocal.value || '').trim()), cls: String(phoneLocal.className || '').slice(0, 80) } : { present: false },
+          certDate: certDate ? { present: true, type: certDate.type || '', hasValue: Boolean((certDate.value || '').trim()), cls: String(certDate.className || '').slice(0, 80) } : { present: false },
+          msActive: [...document.querySelectorAll('.multiselect--active input.multiselect__input')].map((i) => i.id || ''),
+        };
         const msIds = ['idmembercard', 'idroletype', 'activities', 'coni2activities', 'idinsurance'];
         const listboxes = {};
         for (const id of msIds) {
@@ -3058,10 +3164,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const list = (owns && document.getElementById(owns)) || ms.querySelector('.multiselect__content');
           listboxes[id] = {
             selected: readMsSelected(ms),
+            singleText: String(ms.querySelector('.multiselect__single')?.textContent || '').trim(),
             options: list ? [...list.querySelectorAll('.multiselect__option')].slice(0, 15).map((o) => String(o.textContent || '').trim().slice(0, 50)) : [],
           };
         }
-        const report = JSON.stringify({ url: location.href, version: '1.7.0', listboxes, selects, fields }, null, 2);
+        const report = JSON.stringify({ url: location.href, version: '1.7.1', specialInputs, listboxes, selects, fields }, null, 2);
         sendResponse({ ok: true, report });
       })();
       return true;
@@ -3088,7 +3195,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   </style>
 </head>
 <body>
-  <h1>APS DIS_ASTER ↔ ACSI <span style="font-size:11px;color:#a1a1aa;font-weight:500;">v1.7.0</span></h1>
+  <h1>APS DIS_ASTER ↔ ACSI <span style="font-size:11px;color:#a1a1aa;font-weight:500;">v1.7.1</span></h1>
   <p>Sincronizza automaticamente i campi tra ACSI Online e il modulo tesseramento (con valori fissi preimpostati).</p>
   <div class="card">
     <div class="row">
